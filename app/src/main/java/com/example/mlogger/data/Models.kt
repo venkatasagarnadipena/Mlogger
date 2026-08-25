@@ -18,10 +18,11 @@ data class Expense(
 data class Investment(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val type: String, // e.g., PPF, NPS
+    val type: String, // e.g., PPF, NPS, FD, Stocks
     val amount: Double,
     val status: String, // Pending, Done, In Progress
-    val maturityDate: Long?,
+    val maturityDate: String? = null,
+    val interestRate: Double? = null,
     val termType: String // Short, Mid, Long term
 )
 

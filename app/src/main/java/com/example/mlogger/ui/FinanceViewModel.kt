@@ -51,9 +51,19 @@ class FinanceViewModel(private val repository: FinanceRepository) : ViewModel() 
         }
     }
 
-    fun addInvestment(name: String, type: String, amount: Double, status: String, termType: String) {
+    fun addInvestment(name: String, type: String, amount: Double, status: String, termType: String, maturity: String?, interest: Double?) {
         viewModelScope.launch {
-            repository.insertInvestment(Investment(name = name, type = type, amount = amount, status = status, maturityDate = null, termType = termType))
+            repository.insertInvestment(
+                Investment(
+                    name = name,
+                    type = type,
+                    amount = amount,
+                    status = status,
+                    maturityDate = maturity,
+                    interestRate = interest,
+                    termType = termType
+                )
+            )
         }
     }
 }

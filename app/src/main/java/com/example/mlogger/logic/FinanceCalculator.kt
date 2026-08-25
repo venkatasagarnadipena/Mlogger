@@ -24,27 +24,29 @@ object FinanceCalculator {
         val wantsTarget = income * config.wantsPct
         val investTarget = income * config.investPct
 
-        // Simple category mapping logic (this could be expanded)
-        // For now, let's assume some categories are Needs, some are Wants
-        // Real logic in Excel had specific mapping which we can refine
-        val needsCategories = listOf("Rent", "Electricity", "Internet", "Daily Supplies", "Food")
+        // Refined mapping from Excel logic
+        val needsCategories = listOf("Rent", "Electricity", "Internet", "Supplies", "Food", "Term Insurance", "Medicine")
+        val investCategories = listOf("PPF", "NPS", "FD", "Stocks", "Gold ETF", "Bonds", "KVP", "POMIS")
         
         var needsActual = 0.0
         var wantsActual = 0.0
+        var investActual = 0.0
         var uselessSpent = 0.0
 
         expenses.forEach {
-            if (it.category in needsCategories) {
-                needsActual += it.amount
-            } else {
-                wantsActual += it.amount
+            val cat = it.category.trim()
+            when {
+                needsCategories.any { nc -> cat.equals(nc, ignoreCase = true) } -> needsActual += it.amount
+                investCategories.any { ic -> cat.equals(ic, ignoreCase = true) } -> investActual += it.amount
+                else -> wantsActual += it.amount
             }
             if (it.isUseless) {
                 uselessSpent += it.amount
             }
         }
 
-        val investActual = investments.filter { it.status == "Done" }.sumOf { it.amount }
+        // Add from explicit investments table
+        investActual += investments.filter { it.status == "Done" }.sumOf { it.amount }
 
         return BudgetSummary(
             needsTarget = needsTarget,
