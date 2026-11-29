@@ -6,36 +6,36 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Base Luxury Dark Background -->
+    <!-- Deep Luxury Midnight Background -->
     <path
         android:fillColor="#15151B"
         android:pathData="M0,0h108v108h-108z" />
 
-    <!-- Subtle Radial Ambient Lighting / Depth -->
+    <!-- Ambient Radial Lighting from Center-Top -->
     <path
         android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="46"
-                android:gradientRadius="56"
+                android:centerY="48"
+                android:gradientRadius="54"
                 android:type="radial">
-                <item android:color="#282836" android:offset="0.0" />
-                <item android:color="#1A1A24" android:offset="0.6" />
-                <item android:color="#121216" android:offset="1.0" />
+                <item android:color="#282838" android:offset="0.0" />
+                <item android:color="#1C1C26" android:offset="0.65" />
+                <item android:color="#121217" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle Premium Concentric Accent Ring -->
+    <!-- Subtle Premium Concentric Circular Grid Accent -->
     <path
-        android:pathData="M54,20 A34,34 0 1,1 53.99,20"
+        android:pathData="M54,19 A35,35 0 1,1 53.99,19"
         android:strokeWidth="1"
-        android:strokeAlpha="0.12"
+        android:strokeAlpha="0.10"
         android:strokeColor="#FFFFFF"
         android:fillColor="#00000000" />
 
-    <!-- Subtle Inner Glow Ring -->
+    <!-- Inner Soft Glow Ring -->
     <path
         android:pathData="M54,26 A28,28 0 1,1 53.99,26"
         android:strokeWidth="0.8"

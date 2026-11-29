@@ -5,46 +5,58 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Left Pillar of M -->
+    <!-- Emergent Payment Card & Cash Bill -->
     <path
-        android:pathData="M33,42 C33,39 35.5,37 38,37 C40.5,37 42,39 42,42 L42,72 C42,74.5 40,76 37.5,76 C35,76 33,74.5 33,72 Z"
+        android:pathData="M28,31 L64,31 C66.5,31 68,32.5 68,35 L68,42 L28,42 Z"
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.75" />
+
+    <path
+        android:pathData="M48,26 L75,26 C78.5,26 80,27.5 80,31 L80,42 L48,42 Z"
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.5" />
+
+    <!-- Main Wallet Body -->
+    <path
+        android:pathData="M33,41 C27.5,41 25,43.5 25,49 L25,74 C25,79.5 28.5,82 33,82 L75,82 C79.5,82 83,79.5 83,74 L83,49 C83,43.5 80.5,41 75,41 Z"
         android:fillColor="#FFFFFF" />
 
-    <!-- Center Left Diagonal Segment -->
+    <!-- Pocket Seam Cutout -->
     <path
-        android:pathData="M37,42 L54,58 L49,63 L34,48 Z"
-        android:fillColor="#FFFFFF" />
+        android:pathData="M25,53 C34,50 44,55 54,55 C64,55 74,50 83,53 L83,74 C83,79.5 79.5,82 75,82 L33,82 C28.5,82 25,79.5 25,74 Z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#000000"
+        android:fillColor="#00000000" />
 
-    <!-- Center Right Ascending Surge Segment -->
+    <!-- Money Logging Record Cutouts -->
     <path
-        android:pathData="M54,58 L71,38 L76,43 L59,63 Z"
-        android:fillColor="#FFFFFF" />
+        android:pathData="M38,47 L50,47"
+        android:strokeWidth="2.4"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
 
-    <!-- Right Rising Pillar -->
     <path
-        android:pathData="M67,36 C67,33.5 69,32 71.5,32 C74,32 76,33.5 76,36 L76,72 C76,74.5 74,76 71.5,76 C69,76 67,74.5 67,72 Z"
-        android:fillColor="#FFFFFF" />
+        android:pathData="M55,47 L70,47"
+        android:strokeWidth="2.4"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
 
-    <!-- Financial Growth Trendline -->
+    <!-- "M" Monogram Cutout -->
     <path
-        android:pathData="M31,64 L46,51 L55,59 L75,31"
-        android:strokeWidth="3.2"
-        android:strokeColor="#FFFFFF"
+        android:pathData="M38,62 L38,75 M38,62 L54,71 L70,62 M70,62 L70,75"
+        android:strokeWidth="3.6"
+        android:strokeColor="#000000"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:fillColor="#00000000" />
 
-    <!-- Upward Trend Arrow Tip at Apex -->
+    <!-- Clasp Cutout -->
     <path
-        android:pathData="M68,31 L75,31 L75,38"
-        android:strokeWidth="3.2"
-        android:strokeColor="#FFFFFF"
+        android:pathData="M48,55 L60,55"
+        android:strokeWidth="2.4"
+        android:strokeColor="#000000"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round"
         android:fillColor="#00000000" />
-
-    <!-- Apex Investment Node -->
-    <path
-        android:pathData="M75,31 A3,3 0 1,1 74.99,31"
-        android:fillColor="#FFFFFF" />
 </vector>
