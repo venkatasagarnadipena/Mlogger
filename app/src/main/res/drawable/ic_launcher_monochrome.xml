@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Left Pillar of M -->
+    <path
+        android:pathData="M33,42 C33,39 35.5,37 38,37 C40.5,37 42,39 42,42 L42,72 C42,74.5 40,76 37.5,76 C35,76 33,74.5 33,72 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Center Left Diagonal Segment -->
+    <path
+        android:pathData="M37,42 L54,58 L49,63 L34,48 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Center Right Ascending Surge Segment -->
+    <path
+        android:pathData="M54,58 L71,38 L76,43 L59,63 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Right Rising Pillar -->
+    <path
+        android:pathData="M67,36 C67,33.5 69,32 71.5,32 C74,32 76,33.5 76,36 L76,72 C76,74.5 74,76 71.5,76 C69,76 67,74.5 67,72 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Financial Growth Trendline -->
+    <path
+        android:pathData="M31,64 L46,51 L55,59 L75,31"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+
+    <!-- Upward Trend Arrow Tip at Apex -->
+    <path
+        android:pathData="M68,31 L75,31 L75,38"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+
+    <!-- Apex Investment Node -->
+    <path
+        android:pathData="M75,31 A3,3 0 1,1 74.99,31"
+        android:fillColor="#FFFFFF" />
+</vector>

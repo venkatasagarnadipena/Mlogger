@@ -22,6 +22,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Mlogger"
+rootProject.name = "MLogger"
 include(":app")
  

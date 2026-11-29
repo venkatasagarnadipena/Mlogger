@@ -1,15 +1,25 @@
 *.iml
 .gradle
 /local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
+local.properties
+
+# Android Studio / IntelliJ IDEA
+.idea/
+
+# Keystores & Signing credentials
+*.jks
+*.keystore
+final
+
+# Build & Tooling
+build/
 /build
 /captures
 .externalNativeBuild
 .cxx
-local.properties
+.kotlin/
+
+# Temporary & Skill files
+SKILL.md
+.DS_Store
+Thumbs.db
