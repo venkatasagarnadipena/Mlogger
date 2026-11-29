@@ -1,8 +1,11 @@
 package com.example.mlogger.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -268,7 +271,39 @@ fun UserHomeHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Smart Import icon button with unclipped high-visibility badge
+            val hasPending = pendingImportCount > 0
+
+            // The reminder animation is active IF AND ONLY IF there are pending transactions
+            val iconScale: Float
+            val iconRotation: Float
+            if (hasPending) {
+                val infiniteTransition = rememberInfiniteTransition(label = "smartImportReminderHighlight")
+                val animatedScale by infiniteTransition.animateFloat(
+                    initialValue = 0.90f,
+                    targetValue = 1.12f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1000, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "smartImportScale"
+                )
+                val animatedRotation by infiniteTransition.animateFloat(
+                    initialValue = -12f,
+                    targetValue = 12f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1000, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "smartImportRotate"
+                )
+                iconScale = animatedScale
+                iconRotation = animatedRotation
+            } else {
+                iconScale = 1f
+                iconRotation = 0f
+            }
+
+            // Smart Import icon button with unclipped high-visibility badge & dynamic reminder animation
             Box(
                 modifier = Modifier.size(46.dp),
                 contentAlignment = Alignment.Center
@@ -278,7 +313,7 @@ fun UserHomeHeader(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(if (pendingImportCount > 0) PopupCardSelectedBackground else CardBackgroundHighlight)
+                        .background(if (hasPending) PopupCardSelectedBackground else CardBackgroundHighlight)
                         .clickable { onSmartImportClick() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -286,17 +321,31 @@ fun UserHomeHeader(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = "Smart Import",
                         tint = TextWhite,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier
+                            .size(20.dp)
+                            .then(
+                                if (hasPending) {
+                                    Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                        rotationZ = iconRotation
+                                    }
+                                } else Modifier
+                            )
                     )
                 }
 
                 // High-visibility badge with AccentOrange background
-                if (pendingImportCount > 0) {
+                if (hasPending) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .offset(x = 1.dp, y = (-1).dp)
                             .size(19.dp)
+                            .graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
                             .clip(CircleShape)
                             .background(AccentOrange),
                         contentAlignment = Alignment.Center

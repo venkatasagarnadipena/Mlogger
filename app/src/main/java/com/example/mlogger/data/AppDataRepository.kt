@@ -744,8 +744,21 @@ object AppDataRepository {
         }
 
         // Load Pending Extracted Transactions
-        pendingExtractedTransactions.clear()
+        reloadPendingTransactions()
+
+        // Automatic Budget Plan Rollover check on app startup
+        checkAndPerformRollover()
+    }
+
+    /**
+     * Reloads pending extracted transactions from SharedPreferences.
+     * Ensures pending transactions are synchronized across app restarts, re-openings, and background SMS receptions.
+     */
+    fun reloadPendingTransactions() {
+        val context = appContext ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val pendingJson = prefs.getString(KEY_PENDING_TRANSACTIONS, null)
+        val loadedList = mutableListOf<ExtractedTransaction>()
         if (!pendingJson.isNullOrEmpty()) {
             try {
                 val array = JSONArray(pendingJson)
@@ -766,7 +779,7 @@ object AppDataRepository {
                     } catch (_: Exception) {
                         ExtractionSource.SMS
                     }
-                    pendingExtractedTransactions.add(
+                    loadedList.add(
                         ExtractedTransaction(
                             id = obj.optString("id", "ext_${System.currentTimeMillis()}_$i"),
                             date = obj.optString("date", ""),
@@ -794,8 +807,10 @@ object AppDataRepository {
             }
         }
 
-        // Automatic Budget Plan Rollover check on app startup
-        checkAndPerformRollover()
+        if (pendingExtractedTransactions.map { it.id } != loadedList.map { it.id }) {
+            pendingExtractedTransactions.clear()
+            pendingExtractedTransactions.addAll(loadedList)
+        }
     }
 
     // Persist all data to SharedPreferences
