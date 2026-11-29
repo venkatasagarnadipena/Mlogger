@@ -95,8 +95,11 @@ fun AddExpenseModal(
             }
         )
     }
+    val initialCategory = (expenseToEdit?.category ?: extractedTransactionToEdit?.category ?: ExpenseCategory.ESSENTIALS).let {
+        if (it == ExpenseCategory.INVESTMENTS) ExpenseCategory.ESSENTIALS else it
+    }
     var selectedCategory by remember {
-        mutableStateOf(expenseToEdit?.category ?: extractedTransactionToEdit?.category ?: ExpenseCategory.ESSENTIALS)
+        mutableStateOf(initialCategory)
     }
     var selectedSubcategory by remember {
         mutableStateOf(expenseToEdit?.subcategory ?: extractedTransactionToEdit?.subcategory ?: "Groceries")
@@ -111,9 +114,7 @@ fun AddExpenseModal(
                 ?: "Debit card"
         )
     }
-    var merchantText by remember {
-        mutableStateOf(expenseToEdit?.merchant ?: extractedTransactionToEdit?.merchant ?: "")
-    }
+    val merchant = expenseToEdit?.merchant ?: extractedTransactionToEdit?.merchant ?: ""
     var noteText by remember {
         mutableStateOf(expenseToEdit?.note ?: extractedTransactionToEdit?.note ?: "")
     }
@@ -122,11 +123,17 @@ fun AddExpenseModal(
     var subcategoryDropdownExpanded by remember { mutableStateOf(false) }
     var paymentDropdownExpanded by remember { mutableStateOf(false) }
 
+    val availableExpenseCategories = listOf(
+        ExpenseCategory.ESSENTIALS,
+        ExpenseCategory.DESIRES,
+        ExpenseCategory.MISCELLANEOUS
+    )
+
     val subcategoriesForCategory = when (selectedCategory) {
         ExpenseCategory.ESSENTIALS -> listOf("Groceries", "Rent", "Utilities", "Transportation", "Healthcare")
         ExpenseCategory.DESIRES -> listOf("Dining Out", "Entertainment", "Hobbies", "Shopping", "Travel")
         ExpenseCategory.MISCELLANEOUS -> listOf("Gifts & Donations", "Personal Care", "Maintenance", "Fees & Charges", "General", "Other")
-        ExpenseCategory.INVESTMENTS -> listOf("Stocks", "Bonds", "Crypto", "Funds", "Other")
+        ExpenseCategory.INVESTMENTS -> listOf("Stocks", "Bonds", "Crypto", "Funds", "Gold", "Savings Account", "Other")
     }
 
     ModalBottomSheet(
@@ -269,7 +276,7 @@ fun AddExpenseModal(
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    ExpenseCategory.entries.forEach { cat ->
+                    availableExpenseCategories.forEach { cat ->
                         val isSelected = cat == selectedCategory
                         PremiumDropdownMenuItem(
                             text = cat.displayName,
@@ -356,16 +363,6 @@ fun AddExpenseModal(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Merchant Field
-            StyledInputField(
-                value = merchantText,
-                onValueChange = { merchantText = it },
-                label = "Merchant • Optional",
-                placeholder = "e.g. Supermarket, Store"
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
             // Note Field
             StyledInputField(
                 value = noteText,
@@ -404,7 +401,7 @@ fun AddExpenseModal(
                                     category = selectedCategory,
                                     subcategory = selectedSubcategory,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchantText.trim(),
+                                    merchant = merchant.trim(),
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod,
                                     isVerified = true,
@@ -418,7 +415,7 @@ fun AddExpenseModal(
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchantText.trim(),
+                                    merchant = merchant.trim(),
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod
                                 )
@@ -428,7 +425,7 @@ fun AddExpenseModal(
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchantText.trim(),
+                                    merchant = merchant.trim(),
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod
                                 )

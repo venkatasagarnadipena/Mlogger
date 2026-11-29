@@ -198,10 +198,12 @@ fun AddInvestmentScreen(
 
             val types = listOf(
                 InvestmentType.FIXED_DEPOSIT,
+                InvestmentType.SAVINGS_ACCOUNT,
                 InvestmentType.STOCKS,
                 InvestmentType.BONDS,
                 InvestmentType.FUNDS,
                 InvestmentType.CRYPTO,
+                InvestmentType.GOLD,
                 InvestmentType.OTHER
             )
 
@@ -259,9 +261,13 @@ fun AddInvestmentScreen(
                     label = "Asset Name",
                     placeholder = when (selectedType) {
                         InvestmentType.FIXED_DEPOSIT -> "e.g. 2-Year Term Deposit"
+                        InvestmentType.SAVINGS_ACCOUNT -> "e.g. High Yield Savings"
                         InvestmentType.STOCKS -> "e.g. Apple / Index Fund"
+                        InvestmentType.BONDS -> "e.g. 10-Year Treasury Bond"
+                        InvestmentType.FUNDS -> "e.g. Vanguard Total Market ETF"
                         InvestmentType.CRYPTO -> "e.g. Bitcoin / Ethereum"
-                        else -> "e.g. Portfolio Asset"
+                        InvestmentType.GOLD -> "e.g. Sovereign Gold / Gold ETF"
+                        InvestmentType.OTHER -> "e.g. Portfolio Asset"
                     },
                     modifier = Modifier.weight(1f)
                 )

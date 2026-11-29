@@ -280,10 +280,12 @@ fun PortfolioScreen(
         // Filter chips row
         val filterOptions = listOf(
             InvestmentType.FIXED_DEPOSIT,
+            InvestmentType.SAVINGS_ACCOUNT,
             InvestmentType.STOCKS,
             InvestmentType.BONDS,
             InvestmentType.FUNDS,
             InvestmentType.CRYPTO,
+            InvestmentType.GOLD,
             InvestmentType.OTHER
         )
 

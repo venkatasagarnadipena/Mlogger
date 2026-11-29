@@ -33,17 +33,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.ElectricBolt
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +62,7 @@ import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.data.ExpenseItem
 import com.example.mlogger.data.SupportedCurrencies
 import com.example.mlogger.ui.components.CardContainer
+import com.example.mlogger.ui.components.ExpenseIcons
 import com.example.mlogger.ui.components.ScreenHeader
 import com.example.mlogger.ui.components.StatusBadge
 import androidx.compose.ui.draw.shadow
@@ -543,7 +537,7 @@ fun TransactionItemCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = getIconForSubcategory(item.subcategory),
+                        imageVector = ExpenseIcons.getIconForSubcategory(item.subcategory),
                         contentDescription = null,
                         tint = categoryDotColor,
                         modifier = Modifier.size(20.dp)
@@ -609,17 +603,7 @@ fun TransactionItemCard(
 }
 
 fun getIconForSubcategory(name: String): ImageVector {
-    val lower = name.lowercase()
-    return when {
-        lower.contains("grocer") || lower.contains("food") || lower.contains("market") -> Icons.Default.ShoppingCart
-        lower.contains("rent") || lower.contains("home") || lower.contains("house") -> Icons.Default.Home
-        lower.contains("util") || lower.contains("power") || lower.contains("electric") -> Icons.Default.ElectricBolt
-        lower.contains("din") || lower.contains("rest") || lower.contains("cafe") -> Icons.Default.Restaurant
-        lower.contains("movie") || lower.contains("cinema") || lower.contains("entertain") -> Icons.Default.Movie
-        lower.contains("art") || lower.contains("hobb") -> Icons.Default.Palette
-        lower.contains("stock") || lower.contains("bond") || lower.contains("crypto") || lower.contains("fund") -> Icons.AutoMirrored.Filled.TrendingUp
-        else -> Icons.AutoMirrored.Filled.ReceiptLong
-    }
+    return ExpenseIcons.getIconForSubcategory(name)
 }
 
 @Preview(showBackground = true, backgroundColor = 0xFF15151B)

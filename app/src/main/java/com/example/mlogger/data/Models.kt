@@ -55,10 +55,12 @@ enum class ExpenseCategory(val displayName: String, val color: Color) {
 
 enum class InvestmentType(val displayName: String, val color: Color = AccentCyan) {
     FIXED_DEPOSIT("Fixed Deposit", Color(0xFFFFD700)),
+    SAVINGS_ACCOUNT("Savings Account", Color(0xFF4DD0E1)),
     STOCKS("Stocks", AccentCyan),
     BONDS("Bonds", Color(0xFFB388FF)),
-    FUNDS("Funds", Color(0xFF69F0AE)),
+    FUNDS("Mutual Funds", Color(0xFF69F0AE)),
     CRYPTO("Crypto", Color(0xFFFF9100)),
+    GOLD("Gold", Color(0xFFFFC107)),
     OTHER("Other", Color(0xFF80CBC4))
 }
 
