@@ -1,11 +1,8 @@
 package com.example.mlogger.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -271,29 +268,7 @@ fun UserHomeHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val infiniteTransition = rememberInfiniteTransition(label = "smartImportHighlight")
-            // Continuous breathing scale animation on icon
-            val iconScale by infiniteTransition.animateFloat(
-                initialValue = 0.90f,
-                targetValue = 1.12f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1000, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "smartImportScale"
-            )
-            // Continuous sparkling tilt rotation to highlight Smart Import
-            val iconRotation by infiniteTransition.animateFloat(
-                initialValue = -12f,
-                targetValue = 12f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1000, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "smartImportRotate"
-            )
-
-            // Smart Import icon button with continuous sparkling animation & unclipped high-visibility badge
+            // Smart Import icon button with unclipped high-visibility badge
             Box(
                 modifier = Modifier.size(46.dp),
                 contentAlignment = Alignment.Center
@@ -311,13 +286,7 @@ fun UserHomeHeader(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = "Smart Import",
                         tint = TextWhite,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                                rotationZ = iconRotation
-                            }
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -328,10 +297,6 @@ fun UserHomeHeader(
                             .align(Alignment.TopEnd)
                             .offset(x = 1.dp, y = (-1).dp)
                             .size(19.dp)
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            }
                             .clip(CircleShape)
                             .background(AccentOrange),
                         contentAlignment = Alignment.Center

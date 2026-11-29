@@ -357,62 +357,61 @@ fun CreatePlanScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    // Currency Type Selector Field
-                    Column(modifier = Modifier.width(115.dp)) {
-                        // Currency Picker (Dropdown)
-                        PremiumDropdownField(
-                            label = "Currency",
-                            valueText = selectedCurrency.code,
-                            expanded = currencyDropdownExpanded,
-                            onExpandedChange = { currencyDropdownExpanded = it },
-                            menuModifier = Modifier.heightIn(max = 280.dp),
-                            leadingContent = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .shadow(1.dp, RoundedCornerShape(6.dp))
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(PopupCardSelectedBackground),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = selectedCurrency.symbol,
-                                        color = TextWhite,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            SupportedCurrencies.all.forEach { curr ->
-                                val isCurrSelected = curr.code == selectedCurrency.code
-                                PremiumDropdownMenuItem(
-                                    text = "${curr.code} - ${curr.name}",
-                                    selected = isCurrSelected,
-                                    leadingContent = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .then(if (isCurrSelected) Modifier.shadow(1.dp, RoundedCornerShape(6.dp)) else Modifier)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(if (isCurrSelected) PopupCardSelectedBackground else CardBackground),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = curr.symbol,
-                                                color = if (isCurrSelected) TextWhite else TextSecondary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        selectedCurrency = curr
-                                        currencyDropdownExpanded = false
-                                    }
+                    // Currency Picker (Dropdown)
+                    PremiumDropdownField(
+                        label = "Currency",
+                        valueText = selectedCurrency.code,
+                        expanded = currencyDropdownExpanded,
+                        onExpandedChange = { currencyDropdownExpanded = it },
+                        menuModifier = Modifier
+                            .widthIn(min = 220.dp, max = 290.dp)
+                            .heightIn(max = 280.dp),
+                        leadingContent = {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .shadow(1.dp, RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(PopupCardSelectedBackground),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = selectedCurrency.symbol,
+                                    color = TextWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                        },
+                        modifier = Modifier.width(120.dp)
+                    ) {
+                        SupportedCurrencies.all.forEach { curr ->
+                            val isCurrSelected = curr.code == selectedCurrency.code
+                            PremiumDropdownMenuItem(
+                                text = "${curr.code} - ${curr.name}",
+                                selected = isCurrSelected,
+                                leadingContent = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .then(if (isCurrSelected) Modifier.shadow(1.dp, RoundedCornerShape(6.dp)) else Modifier)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isCurrSelected) PopupCardSelectedBackground else CardBackground),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = curr.symbol,
+                                            color = if (isCurrSelected) TextWhite else TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    selectedCurrency = curr
+                                    currencyDropdownExpanded = false
+                                }
+                            )
                         }
                     }
 
