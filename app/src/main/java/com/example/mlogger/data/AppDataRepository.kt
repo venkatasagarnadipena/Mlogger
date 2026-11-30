@@ -27,6 +27,9 @@ object AppDataRepository {
 
     private var appContext: Context? = null
 
+    // Tracks if app is currently in foreground to suppress notifications while active
+    var isAppInForeground by mutableStateOf(false)
+
     // User Profile
     var userName by mutableStateOf("User")
 

@@ -20,7 +20,7 @@ object FinancialTextParser {
     )
 
     private val actionAmountRegex = Pattern.compile(
-        """(?i)\b(?:debited|credited|spent|paid|withdrawn|charged|deducted|received|transfer|transferred|txn|amount|amt|total)\s*(?:of|for|by|with|:)?\s*(?:rs\.?|inr|₹|usd|""" + "\\$" + """|eur|€|gbp|£)?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\b"""
+        """(?i)\b(?:debited|credited|spent|paid|withdrawn|charged|deducted|received|transfer|transferred|amount|amt|total)\s*(?:of|for|by|with|:)?\s*(?:rs\.?|inr|₹|usd|""" + "\\$" + """|eur|€|gbp|£)?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\b"""
     )
 
     private val decimalRegex = Pattern.compile(
@@ -58,7 +58,7 @@ object FinancialTextParser {
     )
 
     private val upiPaidToRegex = Pattern.compile(
-        """(?i)(?:paid\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*to|payment\s*(?:of\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*)?to|transfer\s*(?:of\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*)?to|money\s*sent\s*to|sent\s*to)\s+([A-Za-z0-9&._\s-]{2,40}?)(?:\s+(?:on|using|via|successful|completed|\.|utr|txn|ref)|$)"""
+        """(?i)(?:paid\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*to|payment\s*(?:of\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*)?to|transfer\s*(?:of\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*)?to|money\s*sent\s*to|sent\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*to|you\s+paid\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*to|you\s+sent\s*(?:(?:₹|rs\.?|inr)\s*)?[0-9,.]*\s*to)\s+([A-Za-z0-9&._\s-]{2,40}?)(?:\s+(?:on|using|via|successful|completed|for|with|[₹$€£]|rs\.?|inr|\.|utr|txn|ref)|$)"""
     )
 
     private val upiReceivedFromRegex = Pattern.compile(
@@ -134,6 +134,60 @@ object FinancialTextParser {
     }
 
     /**
+     * Parses standard raw upi://pay URI strings shared by payment apps or QR scanners.
+     */
+    fun parseUpiUri(text: String, source: ExtractionSource): ExtractedTransaction? {
+        try {
+            val startIdx = text.indexOf("upi://pay", ignoreCase = true)
+            if (startIdx == -1) return null
+            val rawUri = text.substring(startIdx).substringBefore(" ").substringBefore("\n").trim()
+            val queryString = rawUri.substringAfter("?", "")
+            if (queryString.isBlank()) return null
+
+            val params = queryString.split("&").associate { pair ->
+                val parts = pair.split("=", limit = 2)
+                val key = parts[0].lowercase(Locale.ROOT)
+                val value = if (parts.size > 1) {
+                    try {
+                        java.net.URLDecoder.decode(parts[1], "UTF-8")
+                    } catch (_: Exception) {
+                        parts[1]
+                    }
+                } else ""
+                key to value
+            }
+
+            val amStr = params["am"]
+            val amount = amStr?.toDoubleOrNull() ?: return null
+            if (amount <= 0.0) return null
+
+            val pn = params["pn"]
+            val pa = params["pa"]
+            val tr = params["tr"] ?: params["tid"]
+            val merchant = sanitizeMerchantName(pn ?: pa ?: "UPI Merchant")
+            val (category, subcategory) = categorize(merchant, text)
+
+            val tx = ExtractedTransaction(
+                date = getTodayFormatted(),
+                amount = amount,
+                merchant = merchant,
+                note = if (!tr.isNullOrBlank()) "UPI Ref: $tr" else "UPI Transaction",
+                type = TransactionType.DEBIT,
+                category = category,
+                subcategory = subcategory,
+                paymentMethod = "UPI / QR",
+                source = source,
+                rawText = rawUri.take(300),
+                accountOrCard = pa ?: (if (!tr.isNullOrBlank()) "Ref: $tr" else null)
+            )
+            validateAndCheckDuplicate(tx)
+            return tx
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    /**
      * Parses PhonePe, Google Pay, and UPI shared text or OCR receipts.
      * Extracts exact amount (₹/INR), merchant/payee, date, reference/UTR/Txn ID, type, and sets payment method to UPI / QR.
      */
@@ -145,6 +199,11 @@ object FinancialTextParser {
             .replace(Regex("""(?i)([₹\?]|rs\.?|inr)\s*\n+\s*([0-9])"""), "$1 $2")
             .replace(Regex("""(?i)(?:^|[\s\n])\?(\s*[0-9,]+(?:\.[0-9]{1,2})?)"""), " ₹$1")
             .replace(Regex("""(?i)(?:^|[\s\n])R(?:e|s)?\.?\s*([0-9,]+(?:\.[0-9]{1,2})?)"""), " ₹$1")
+
+        if (normalized.contains("upi://pay", ignoreCase = true)) {
+            val upiUriResult = parseUpiUri(normalized, source)
+            if (upiUriResult != null) return upiUriResult
+        }
 
         val lower = normalized.lowercase(Locale.ROOT)
         val isUpiOrPaymentApp = lower.contains("phonepe") ||
@@ -437,41 +496,50 @@ object FinancialTextParser {
         // Step 1: Detect where the account / debited from section begins.
         // In receipts, the payment amount is ALWAYS displayed in the top/middle section (near Paid to / Successful).
         // Account numbers and bank cards are ALWAYS located at or after "Debited from", "From", "A/c", etc.
+        // Only split if more than 1 line so single-line shares are not pruned
         var accountSectionIndex = lines.size
-        for (i in lines.indices) {
-            val l = lines[i].lowercase(Locale.ROOT)
-            val isAccountHeader = l.contains("debited from") || l.contains("credited to") ||
-                    l.contains("paid using") || l.contains("payment method") ||
-                    l.startsWith("from:") || l.startsWith("from ") || l.contains("to account") ||
-                    l.contains("ending in") || l.contains("••••") || l.contains("****") ||
-                    l.contains("xxxx")
-            if (isAccountHeader) {
-                accountSectionIndex = i
-                break
+        if (lines.size > 1) {
+            for (i in lines.indices) {
+                val l = lines[i].lowercase(Locale.ROOT)
+                val isAccountHeader = l.contains("debited from") || l.contains("credited to") ||
+                        l.contains("paid using") || l.contains("payment method") ||
+                        l.startsWith("from:") || l.startsWith("from ") || l.contains("to account") ||
+                        l.contains("ending in") || l.contains("••••") || l.contains("****") ||
+                        l.contains("xxxx")
+                if (isAccountHeader) {
+                    accountSectionIndex = i
+                    break
+                }
             }
         }
 
-        val candidateLines = lines.subList(0, accountSectionIndex)
+        val candidateLines = if (accountSectionIndex > 0) lines.subList(0, accountSectionIndex) else lines
 
         // Step 2: Look for an explicit currency amount (e.g. ₹35, Rs 35, INR 35) in candidate lines
         for (line in candidateLines) {
+            val cleanUrlLine = line.replace(Regex("""https?://\S+"""), "")
             // Skip times (e.g. "6:01 PM", "10:30")
-            if (line.contains(":") && (line.contains("am", ignoreCase = true) || line.contains("pm", ignoreCase = true) || line.matches(Regex(""".*\b\d{1,2}:\d{2}\b.*""")))) {
+            if (cleanUrlLine.contains(":") && (cleanUrlLine.contains("am", ignoreCase = true) || cleanUrlLine.contains("pm", ignoreCase = true) || cleanUrlLine.matches(Regex(""".*\b\d{1,2}:\d{2}\b.*""")))) {
                 continue
             }
-            val matcher = amountRegex.matcher(line)
+            val matcher = amountRegex.matcher(cleanUrlLine)
             if (matcher.find()) {
                 val str1 = matcher.group(1)
                 val str2 = matcher.group(2)
                 val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
                 val parsed = raw?.toDoubleOrNull()
                 if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) {
-                    return parsed
+                    val matchStart = matcher.start()
+                    val prefix = cleanUrlLine.substring(maxOf(0, matchStart - 15), matchStart).lowercase(Locale.ROOT)
+                    val isRef = prefix.contains("ref") || prefix.contains("utr") || prefix.contains("id") || prefix.contains("txn")
+                    if (!isRef) {
+                        return parsed
+                    }
                 }
             }
         }
 
-        // Step 3: Look for standalone amount line in candidate lines (e.g. "35" or "35.00" on its own line)
+        // Step 3: Look for standalone amount line in candidate lines (e.g. "67", "35" or "35.00" on its own line)
         for (i in candidateLines.indices) {
             val line = candidateLines[i].trim()
             val l = line.lowercase(Locale.ROOT)
@@ -485,9 +553,8 @@ object FinancialTextParser {
             if (clean.matches(Regex("""^[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?$""")) || clean.matches(Regex("""^[0-9]+(?:\.[0-9]{1,2})?$"""))) {
                 val parsed = clean.replace(",", "").toDoubleOrNull()
                 val isYear = parsed != null && parsed >= 2020.0 && parsed <= 2035.0
-                val isTopBattery = i <= 1 && parsed != null && parsed <= 100.0 && !clean.contains(".")
 
-                if (parsed != null && parsed > 0.0 && !isYear && !isTopBattery && clean.length in 1..8) {
+                if (parsed != null && parsed > 0.0 && !isYear && clean.length in 1..8) {
                     return parsed
                 }
             }
@@ -497,7 +564,8 @@ object FinancialTextParser {
     }
 
     private fun extractAmount(text: String): Double? {
-        val lines = text.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
+        val cleanText = text.replace(Regex("""https?://\S+"""), "")
+        val lines = cleanText.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
 
         // Priority 1: Check lines explicitly labeled as Amount / Total / Paid (e.g. "Amount: ₹67.00", "Total Paid: 340")
         for (line in lines) {
@@ -526,7 +594,7 @@ object FinancialTextParser {
         }
 
         // Priority 2: Standard Currency symbol pattern: e.g. "₹340", "₹ 1,500.00", "Rs 500", "INR 1,200.00", "$45.20", "500/-"
-        val matcher = amountRegex.matcher(text)
+        val matcher = amountRegex.matcher(cleanText)
         while (matcher.find()) {
             val str1 = matcher.group(1)
             val str2 = matcher.group(2)
@@ -534,10 +602,11 @@ object FinancialTextParser {
             val parsed = raw?.toDoubleOrNull()
             if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) {
                 val matchStart = matcher.start()
-                val prefix = text.substring(maxOf(0, matchStart - 15), matchStart).lowercase(Locale.ROOT)
-                val isAccountOrRef = prefix.contains("ref") || prefix.contains("utr") || prefix.contains("id:") ||
-                        prefix.contains("a/c") || prefix.contains("ending") || prefix.contains("card") ||
-                        prefix.contains("••••") || prefix.contains("****") || prefix.contains("xxxx")
+                val prefix = cleanText.substring(maxOf(0, matchStart - 15), matchStart).lowercase(Locale.ROOT)
+                val isAccountOrRef = prefix.contains("ref") || prefix.contains("utr") || prefix.contains("id") ||
+                        prefix.contains("txn") || prefix.contains("a/c") || prefix.contains("ending") ||
+                        prefix.contains("card") || prefix.contains("••••") || prefix.contains("****") ||
+                        prefix.contains("xxxx")
                 if (!isAccountOrRef) {
                     return parsed
                 }
@@ -545,7 +614,7 @@ object FinancialTextParser {
         }
 
         // Priority 3: Action word pattern: e.g. "debited by 500.00", "spent 45.00", "paid 120.00"
-        val actionMatcher = actionAmountRegex.matcher(text)
+        val actionMatcher = actionAmountRegex.matcher(cleanText)
         if (actionMatcher.find()) {
             val raw = actionMatcher.group(1)?.replace(",", "")?.trim()
             val parsed = raw?.toDoubleOrNull()
@@ -571,19 +640,18 @@ object FinancialTextParser {
                 val parsed = cleanLine.replace(",", "").toDoubleOrNull()
                 val isYear = parsed != null && parsed >= 2020.0 && parsed <= 2035.0
                 val isTime = cleanLine.length == 4 && (prevLine.contains("am") || prevLine.contains("pm") || nextLine.contains("am") || nextLine.contains("pm"))
-                val isRefContext = prevLine.contains("ref") || prevLine.contains("utr") || prevLine.contains("id") ||
-                        nextLine.contains("ref") || nextLine.contains("utr") || nextLine.contains("id") ||
+                val isRefContext = prevLine.contains("ref") || prevLine.contains("utr") || prevLine.contains("id") || prevLine.contains("txn") ||
+                        nextLine.contains("ref") || nextLine.contains("utr") || nextLine.contains("id") || nextLine.contains("txn") ||
                         prevLine.contains("debited from") || prevLine.contains("ending") || prevLine.contains("a/c")
-                val isTopStatusBar = i <= 1 && (parsed != null && parsed < 101.0 && !cleanLine.contains("."))
 
-                if (parsed != null && parsed > 0.0 && !isYear && !isTime && !isRefContext && !isTopStatusBar && cleanLine.length in 1..8) {
+                if (parsed != null && parsed > 0.0 && !isYear && !isTime && !isRefContext && cleanLine.length in 1..8) {
                     return parsed
                 }
             }
         }
 
         // Priority 5: Fallback for bank statement rows with standalone 2-decimal numbers (e.g. "1,499.00")
-        val decimalMatcher = decimalRegex.matcher(text)
+        val decimalMatcher = decimalRegex.matcher(cleanText)
         if (decimalMatcher.find()) {
             val raw = decimalMatcher.group(1)?.replace(",", "")?.trim()
             val parsed = raw?.toDoubleOrNull()
@@ -638,8 +706,8 @@ object FinancialTextParser {
 
     private fun sanitizeMerchantName(merchant: String): String {
         return merchant
-            .replace(Regex("""(?i)^(?:paid to|payment to|transfer to|sent to|to)\s+"""), "")
-            .replace(Regex("""(?i)\s+(?:on|using|via|successful|completed|\.|ref|txn|utr).*$"""), "")
+            .replace(Regex("""(?i)^(?:paid to|payment to|transfer to|sent to|you paid to|you sent to|you paid|you sent|to)\s+"""), "")
+            .replace(Regex("""(?i)\s+(?:on|using|via|successful|completed|for|with|[₹$€£]|rs\.?|inr|\.|ref|txn|utr).*$"""), "")
             .trim()
             .ifBlank { "Unidentified Vendor" }
     }

@@ -86,7 +86,9 @@ fun AddExpenseModal(
 
     val isEditing = expenseToEdit != null || extractedTransactionToEdit != null
 
-    var amountText by remember {
+    val editKey = expenseToEdit?.id ?: extractedTransactionToEdit?.id ?: "new_expense"
+
+    var amountText by remember(editKey) {
         mutableStateOf(
             when {
                 expenseToEdit != null -> String.format(Locale.US, "%.2f", expenseToEdit.amount)
@@ -98,24 +100,26 @@ fun AddExpenseModal(
     val initialCategory = (expenseToEdit?.category ?: extractedTransactionToEdit?.category ?: ExpenseCategory.ESSENTIALS).let {
         if (it == ExpenseCategory.INVESTMENTS) ExpenseCategory.ESSENTIALS else it
     }
-    var selectedCategory by remember {
+    var selectedCategory by remember(editKey) {
         mutableStateOf(initialCategory)
     }
-    var selectedSubcategory by remember {
+    var selectedSubcategory by remember(editKey) {
         mutableStateOf(expenseToEdit?.subcategory ?: extractedTransactionToEdit?.subcategory ?: "Groceries")
     }
-    var selectedDate by remember {
+    var selectedDate by remember(editKey) {
         mutableStateOf(expenseToEdit?.date ?: extractedTransactionToEdit?.date ?: todayStr)
     }
-    var selectedPaymentMethod by remember {
+    var selectedPaymentMethod by remember(editKey) {
         mutableStateOf(
             expenseToEdit?.paymentMethod?.ifBlank { "Debit card" }
                 ?: extractedTransactionToEdit?.paymentMethod?.ifBlank { "Debit card" }
                 ?: "Debit card"
         )
     }
-    val merchant = expenseToEdit?.merchant ?: extractedTransactionToEdit?.merchant ?: ""
-    var noteText by remember {
+    var merchantText by remember(editKey) {
+        mutableStateOf(expenseToEdit?.merchant ?: extractedTransactionToEdit?.merchant ?: "")
+    }
+    var noteText by remember(editKey) {
         mutableStateOf(expenseToEdit?.note ?: extractedTransactionToEdit?.note ?: "")
     }
 
@@ -401,7 +405,7 @@ fun AddExpenseModal(
                                     category = selectedCategory,
                                     subcategory = selectedSubcategory,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchant.trim(),
+                                    merchant = merchantText.trim(),
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod,
                                     isVerified = true,
@@ -415,7 +419,7 @@ fun AddExpenseModal(
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchant.trim(),
+                                    merchant = merchantText.trim(),
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod
                                 )
@@ -425,7 +429,7 @@ fun AddExpenseModal(
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchant.trim(),
+                                    merchant = merchantText.trim(),
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod
                                 )

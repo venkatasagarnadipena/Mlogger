@@ -91,7 +91,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppDataRepository.isAppInForeground = true
         AppDataRepository.reloadPendingTransactions()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        AppDataRepository.isAppInForeground = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -113,13 +119,25 @@ class MainActivity : ComponentActivity() {
 
         // Handle single shared image / receipt, PDF statement, or shared plain text (PhonePe / GPay)
         if (action == Intent.ACTION_SEND) {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            val clipData = intent.clipData
+            val clipText = if (clipData != null && clipData.itemCount > 0) {
+                clipData.getItemAt(0)?.text?.toString()
+            } else null
+            val clipUri = if (clipData != null && clipData.itemCount > 0) {
+                clipData.getItemAt(0)?.uri
+            } else null
+
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                ?: clipText
+                ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+
             val uri = (if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             } else {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-            }) ?: intent.data
+            }) ?: clipUri ?: intent.data
 
             if (!sharedText.isNullOrBlank() && uri == null) {
                 openSmartImportOnStart = true
@@ -142,11 +160,20 @@ class MainActivity : ComponentActivity() {
 
         // Handle multiple shared images (e.g. multiple receipts selected in gallery)
         if (action == Intent.ACTION_SEND_MULTIPLE) {
-            val uris = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            var uris = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
             } else {
                 @Suppress("DEPRECATION")
                 intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+
+            if (uris.isNullOrEmpty() && intent.clipData != null) {
+                val clipUris = mutableListOf<Uri>()
+                for (i in 0 until intent.clipData!!.itemCount) {
+                    val itemUri = intent.clipData!!.getItemAt(i).uri
+                    if (itemUri != null) clipUris.add(itemUri)
+                }
+                if (clipUris.isNotEmpty()) uris = ArrayList(clipUris)
             }
 
             if (!uris.isNullOrEmpty()) {
@@ -161,13 +188,20 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Handle opening a PDF or image directly with MLogger
+        // Handle opening a PDF or image directly with MLogger or UPI intent
         if (action == Intent.ACTION_VIEW) {
             val uri = intent.data
             if (uri != null) {
                 openSmartImportOnStart = true
-                lifecycleScope.launch {
-                    processSharedUri(uri, type, null)
+                smartImportTrigger++
+                if (uri.scheme?.equals("upi", ignoreCase = true) == true) {
+                    lifecycleScope.launch {
+                        processSharedText(uri.toString())
+                    }
+                } else {
+                    lifecycleScope.launch {
+                        processSharedUri(uri, type, null)
+                    }
                 }
             }
         }
@@ -183,9 +217,6 @@ class MainActivity : ComponentActivity() {
             val extracted = DocumentExtractionService.extractFromPdf(applicationContext, uri)
             if (extracted.isNotEmpty()) {
                 AppDataRepository.addPendingExtractedTransactions(extracted)
-                for (item in extracted) {
-                    com.example.mlogger.services.TransactionNotificationHelper.notifyTransactionDetected(applicationContext, item)
-                }
                 Toast.makeText(applicationContext, "Extracted ${extracted.size} transactions from PDF statement!", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(applicationContext, "No financial transactions found in document.", Toast.LENGTH_LONG).show()
@@ -204,9 +235,6 @@ class MainActivity : ComponentActivity() {
 
             if (extracted.isNotEmpty()) {
                 AppDataRepository.addPendingExtractedTransactions(extracted)
-                for (item in extracted) {
-                    com.example.mlogger.services.TransactionNotificationHelper.notifyTransactionDetected(applicationContext, item)
-                }
                 Toast.makeText(applicationContext, "Extracted ${extracted.size} transaction(s) from receipt!", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(applicationContext, "Could not find transactions in shared image.", Toast.LENGTH_LONG).show()
@@ -222,9 +250,6 @@ class MainActivity : ComponentActivity() {
             }
         if (extracted.isNotEmpty()) {
             AppDataRepository.addPendingExtractedTransactions(extracted)
-            for (item in extracted) {
-                com.example.mlogger.services.TransactionNotificationHelper.notifyTransactionDetected(applicationContext, item)
-            }
             Toast.makeText(applicationContext, "Extracted ${extracted.size} transaction(s) from shared details!", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(applicationContext, "No transaction details recognized in shared text.", Toast.LENGTH_LONG).show()

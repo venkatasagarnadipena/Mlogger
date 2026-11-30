@@ -211,4 +211,53 @@ class FinancialTextParserTest {
         assertEquals(35.0, tx!!.amount, 0.001)
         assertTrue(tx.merchant.contains("Sagar", ignoreCase = true))
     }
+
+    @Test
+    fun testAmount67WithTxnIdAndUrlContaining767() {
+        // Case: User transaction of 67 contains a URL or Txn ID containing 767
+        val text = "Paid ₹67 to Tea Stall using PhonePe. Txn ID: T241112767890. Check details at https://phon.pe/m/76712345"
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse PhonePe shared text with amount 67", tx)
+        assertEquals(67.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Tea Stall", ignoreCase = true))
+    }
+
+    @Test
+    fun testAmount67WherePayeePrecedesAmount() {
+        val text = "Paid to Ramesh Store ₹67 via Google Pay"
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse GPay where payee precedes amount", tx)
+        assertEquals(67.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Ramesh Store", ignoreCase = true))
+    }
+
+    @Test
+    fun testAmount67WithSentTo() {
+        val text = "Sent ₹67 to Ramesh using GPay"
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse 'Sent ₹67 to Ramesh'", tx)
+        assertEquals(67.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Ramesh", ignoreCase = true))
+    }
+
+    @Test
+    fun testRawUpiPayUri() {
+        val uri = "upi://pay?pa=merchant@upi&pn=Tea%20Stall&am=67&cu=INR"
+        val tx = FinancialTextParser.parseUpiUri(uri, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse upi://pay URI", tx)
+        assertEquals(67.0, tx!!.amount, 0.001)
+        assertEquals("Tea Stall", tx.merchant)
+    }
+
+    @Test
+    fun testSingleLinePaidToWithBatteryLevelOnReceipt() {
+        val receiptLines = listOf(
+            "67",
+            "Payment Successful",
+            "Paid to Sagar Store",
+            "Txn: 76789"
+        )
+        val amount = FinancialTextParser.extractUpiReceiptAmount(receiptLines)
+        assertEquals(67.0, amount ?: 0.0, 0.001)
+    }
 }

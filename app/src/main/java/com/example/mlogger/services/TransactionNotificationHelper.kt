@@ -24,6 +24,11 @@ object TransactionNotificationHelper {
         context: Context,
         transaction: ExtractedTransaction
     ) {
+        // Do not display notification banners if the app is already actively open in foreground
+        if (AppDataRepository.isAppInForeground) {
+            return
+        }
+
         // Respect Android 13+ (TIRAMISU) runtime notification permission
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
