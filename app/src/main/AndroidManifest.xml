@@ -63,6 +63,16 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".services.TransactionNotificationListenerService"
+            android:label="MLogger Transaction Alert Detector"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".services.SmsTransactionReceiver"
             android:exported="true"
@@ -81,6 +91,10 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr" />
     </application>
 
 </manifest>

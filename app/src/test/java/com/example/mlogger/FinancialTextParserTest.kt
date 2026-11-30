@@ -101,4 +101,71 @@ class FinancialTextParserTest {
         assertEquals(120.0, tx!!.amount, 0.001)
         assertTrue(tx.merchant.contains("Ramesh", ignoreCase = true))
     }
+
+    @Test
+    fun testGooglePayWithAmountPrecedingPayee() {
+        val gpay = """
+            Paid
+            ₹150
+            To Ramesh Store
+            ramesh@okaxis
+            Completed
+            UPI transaction ID: 433501234567
+        """.trimIndent()
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(gpay, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse GPay with amount preceding payee", tx)
+        assertEquals(150.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Ramesh", ignoreCase = true))
+    }
+
+    @Test
+    fun testAmountWithoutRupeeSymbolAdjacentToPaid() {
+        val text = """
+            Payment Successful
+            350.00
+            To Ramesh Store
+            Completed
+            UTR: 433599887766
+        """.trimIndent()
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse amount without rupee symbol when adjacent to payment keywords", tx)
+        assertEquals(350.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Ramesh", ignoreCase = true))
+    }
+
+    @Test
+    fun testScreenshotWithStatusBarBatteryPercentage() {
+        val text = """
+            10:45
+            98%
+            PhonePe
+            Transaction Successful
+            Paid to
+            Sagar Nadipena
+            ₹500
+            Debited from
+            State Bank of India - 1234
+            UTR: 433501234567
+        """.trimIndent()
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse PhonePe with status bar percentage", tx)
+        assertEquals(500.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Sagar", ignoreCase = true))
+    }
+
+    @Test
+    fun testOcrMisreadRupeeSymbolAsQuestionMark() {
+        val text = """
+            Transaction Successful
+            Paid to
+            Cafe Coffee Day
+            ? 240
+            08:15 PM
+            UTR: 433511223344
+        """.trimIndent()
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse OCR text with question mark rupee symbol", tx)
+        assertEquals(240.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Cafe", ignoreCase = true))
+    }
 }

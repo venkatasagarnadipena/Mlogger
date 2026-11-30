@@ -2,9 +2,11 @@ package com.example.mlogger.ui.screens
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +19,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -49,8 +52,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -70,8 +76,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -92,6 +103,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.mlogger.data.AppDataRepository
 import com.example.mlogger.data.ExpenseCategory
@@ -111,6 +123,7 @@ import com.example.mlogger.ui.theme.AccentCyan
 import com.example.mlogger.ui.theme.AccentGreen
 import com.example.mlogger.ui.theme.AccentOrange
 import com.example.mlogger.ui.theme.AccentPink
+import com.example.mlogger.ui.theme.AccentPurple
 import com.example.mlogger.ui.theme.CardBackground
 import com.example.mlogger.ui.theme.CardBackgroundElevated
 import com.example.mlogger.ui.theme.CardBackgroundHighlight
@@ -144,7 +157,28 @@ fun SmartImportReviewScreen(
     var processingMessage by remember { mutableStateOf("") }
     var selectedFilterSource by remember { mutableStateOf<ExtractionSource?>(null) }
     var showSmsDateFilterDialog by remember { mutableStateOf(false) }
+    var showSmsRestrictionDialog by remember { mutableStateOf(false) }
+    var showPasteTextDialog by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<ExtractedTransaction?>(null) }
+
+    var isNotificationAccessGranted by remember {
+        mutableStateOf(
+            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+        )
+    }
+
+    DisposableEffect(Unit) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                isNotificationAccessGranted = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+            }
+        }
+        val lifecycle = (context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+        }
+    }
 
     // Reactive selection state to ensure immediate UI updates without needing navigation reload
     val selectedItemIds = remember { mutableStateListOf<String>() }
@@ -183,7 +217,7 @@ fun SmartImportReviewScreen(
                     AppDataRepository.addPendingExtractedTransactions(extracted)
                     Toast.makeText(context, "Captured ${extracted.size} transaction(s) from receipt! (Total pending: ${AppDataRepository.pendingExtractedTransactions.size})", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(context, "Could not find transaction amounts in image.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Could not find transaction in image. Ensure amount & payee are clear, or use 'Paste Text'.", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -196,7 +230,7 @@ fun SmartImportReviewScreen(
         if (isGranted) {
             showSmsDateFilterDialog = true
         } else {
-            Toast.makeText(context, "SMS permission required to scan transaction alerts.", Toast.LENGTH_LONG).show()
+            showSmsRestrictionDialog = true
         }
     }
 
@@ -307,16 +341,85 @@ fun SmartImportReviewScreen(
                 }
             }
 
-            // Quick Actions: 3 Import Methods
+            // Automatic Transaction Tracking Status Card
+            CardContainer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                cornerRadius = 16.dp,
+                backgroundColor = if (isNotificationAccessGranted) CardBackground else PopupCardSelectedBackground,
+                borderColor = if (isNotificationAccessGranted) AccentGreen.copy(alpha = 0.5f) else AccentPurple.copy(alpha = 0.5f),
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (isNotificationAccessGranted) AccentGreen.copy(alpha = 0.2f) else AccentPurple.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isNotificationAccessGranted) Icons.Default.CheckCircle else Icons.Default.Bolt,
+                            contentDescription = null,
+                            tint = if (isNotificationAccessGranted) AccentGreen else AccentPurple,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isNotificationAccessGranted) "Auto-Detection Active" else "Auto-Detect Transactions",
+                            color = TextWhite,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isNotificationAccessGranted)
+                                "Listening for Google Pay, PhonePe, Paytm & Bank alerts"
+                            else
+                                "Auto-detects UPI & Bank alerts without SMS permissions",
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+
+                    if (!isNotificationAccessGranted) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                try {
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Please open Settings > Notification Access", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPurple),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Enable", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Quick Actions: 4 Import Methods
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ImportActionCard(
-                    title = "PDF Statement",
-                    subtitle = "Bank/Card PDF",
+                    title = "PDF File",
+                    subtitle = "Bank/Card",
                     icon = Icons.Default.Description,
                     accentColor = AccentOrange,
                     modifier = Modifier.weight(1f),
@@ -324,8 +427,8 @@ fun SmartImportReviewScreen(
                 )
 
                 ImportActionCard(
-                    title = "Scan Receipt",
-                    subtitle = "Image / Screenshot",
+                    title = "Scan Image",
+                    subtitle = "Screenshot",
                     icon = Icons.Default.Image,
                     accentColor = AccentPink,
                     modifier = Modifier.weight(1f),
@@ -333,8 +436,17 @@ fun SmartImportReviewScreen(
                 )
 
                 ImportActionCard(
+                    title = "Paste Text",
+                    subtitle = "UPI / SMS",
+                    icon = Icons.Default.ContentPaste,
+                    accentColor = AccentPurple,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showPasteTextDialog = true }
+                )
+
+                ImportActionCard(
                     title = "Sync SMS",
-                    subtitle = "Auto-detect alerts",
+                    subtitle = "Inbox scan",
                     icon = Icons.Default.Sms,
                     accentColor = AccentCyan,
                     modifier = Modifier.weight(1f),
@@ -688,6 +800,52 @@ fun SmartImportReviewScreen(
                         } else {
                             Toast.makeText(context, "No financial SMS detected for $label.", Toast.LENGTH_LONG).show()
                         }
+                    }
+                }
+            )
+        }
+
+        if (showPasteTextDialog) {
+            PasteTextImportDialog(
+                onDismiss = { showPasteTextDialog = false },
+                onImportText = { text ->
+                    showPasteTextDialog = false
+                    coroutineScope.launch {
+                        val extracted = FinancialTextParser.extractTransactionsFromText(text, ExtractionSource.SMS)
+                            .ifEmpty {
+                                FinancialTextParser.extractTransactionsFromText(text, ExtractionSource.IMAGE_RECEIPT)
+                            }
+                        if (extracted.isNotEmpty()) {
+                            AppDataRepository.addPendingExtractedTransactions(extracted)
+                            Toast.makeText(context, "Extracted ${extracted.size} transaction(s) from text!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Could not identify financial transactions in text.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            )
+        }
+
+        if (showSmsRestrictionDialog) {
+            SmsRestrictionExplanationDialog(
+                onDismiss = { showSmsRestrictionDialog = false },
+                onEnableNotificationTracking = {
+                    showSmsRestrictionDialog = false
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Please open Settings > Notification Access", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onOpenAppSettings = {
+                    showSmsRestrictionDialog = false
+                    try {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Please open Settings > Apps > MLogger", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -1141,6 +1299,177 @@ fun SmsDateFilterDialog(
                         },
                         modifier = Modifier.weight(1.3f)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PasteTextImportDialog(
+    onDismiss: () -> Unit,
+    onImportText: (String) -> Unit
+) {
+    var textInput by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        CardContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            cornerRadius = 24.dp,
+            backgroundColor = CardBackground,
+            borderColor = CardBorder,
+            contentPadding = PaddingValues(20.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    text = "Paste Transaction Text",
+                    color = TextWhite,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Paste any copied bank SMS, UPI receipt text, or payment notification details.",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+
+                OutlinedTextField(
+                    value = textInput,
+                    onValueChange = { textInput = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp),
+                    placeholder = {
+                        Text(
+                            "e.g. Paid ₹500 to Ramesh Store or A/c debited...",
+                            color = TextMuted,
+                            fontSize = 13.sp
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextWhite,
+                        unfocusedTextColor = TextWhite,
+                        focusedBorderColor = AccentPurple,
+                        unfocusedBorderColor = CardBorder,
+                        focusedContainerColor = CardBackgroundElevated,
+                        unfocusedContainerColor = CardBackgroundElevated
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = TextMuted)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            if (textInput.isNotBlank()) {
+                                onImportText(textInput.trim())
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPurple),
+                        enabled = textInput.isNotBlank()
+                    ) {
+                        Text("Extract Transaction", color = TextWhite)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SmsRestrictionExplanationDialog(
+    onDismiss: () -> Unit,
+    onEnableNotificationTracking: () -> Unit,
+    onOpenAppSettings: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        CardContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            cornerRadius = 24.dp,
+            backgroundColor = CardBackground,
+            borderColor = CardBorder,
+            contentPadding = PaddingValues(20.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(AccentOrange.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = null,
+                            tint = AccentOrange
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "SMS Access Restricted",
+                            color = TextWhite,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Android & Google Play Protection",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Google strictly restricts direct SMS permissions on modern Android for security unless an app is chosen as your default SMS app.\n\n" +
+                            "💡 Recommended Alternative:\n" +
+                            "Use Automatic Alert Tracking. It detects transactions from Google Pay, PhonePe, Paytm, and Bank SMS alerts automatically with zero SMS permissions!\n\n" +
+                            "To enable direct SMS reading anyway:\n" +
+                            "1. Open App Info -> Tap ⋮ (3 dots in top-right)\n" +
+                            "2. Tap 'Allow restricted settings'\n" +
+                            "3. Return to Permissions and grant SMS.",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenAppSettings,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite),
+                        border = BorderStroke(1.dp, CardBorder)
+                    ) {
+                        Text("App Info", fontSize = 12.sp)
+                    }
+
+                    Button(
+                        onClick = onEnableNotificationTracking,
+                        modifier = Modifier.weight(1.3f),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPurple)
+                    ) {
+                        Text("Auto Track", fontSize = 12.sp, color = TextWhite)
+                    }
+                }
+
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text("Dismiss", color = TextMuted, fontSize = 12.sp)
                 }
             }
         }

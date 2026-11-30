@@ -30,37 +30,76 @@ object DocumentExtractionService {
      */
     suspend fun extractFromImage(context: Context, uri: Uri): List<ExtractedTransaction> {
         return withContext(Dispatchers.IO) {
+            var tempFile: File? = null
+            var bitmap: Bitmap? = null
             try {
-                val rotationDegrees = getExifOrientationDegrees(context, uri)
-                val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext emptyList()
-                val bitmap = BitmapFactory.decodeStream(inputStream)
-                inputStream.close()
-                if (bitmap == null) return@withContext emptyList()
+                // Preferred high-efficiency method: native InputImage from content/file URI
+                var image: InputImage? = try {
+                    InputImage.fromFilePath(context, uri)
+                } catch (e: Exception) {
+                    Log.w("DocumentExtraction", "InputImage.fromFilePath failed, falling back to temp cache file", e)
+                    null
+                }
 
-                val image = InputImage.fromBitmap(bitmap, rotationDegrees)
+                // Fallback: Copy content stream to cache file if stream requires seekability or single-use grant
+                if (image == null) {
+                    tempFile = File.createTempFile("ocr_img_", ".tmp", context.cacheDir)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(tempFile.absolutePath, options)
+                    var sampleSize = 1
+                    val maxDim = maxOf(options.outWidth, options.outHeight)
+                    while (maxDim / sampleSize > 2560) {
+                        sampleSize *= 2
+                    }
+
+                    val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    bitmap = BitmapFactory.decodeFile(tempFile.absolutePath, decodeOptions)
+                    if (bitmap != null) {
+                        val rotation = getExifOrientationDegrees(tempFile.absolutePath)
+                        image = InputImage.fromBitmap(bitmap, rotation)
+                    }
+                }
+
+                if (image == null) {
+                    Log.e("DocumentExtraction", "Unable to create InputImage from URI: $uri")
+                    return@withContext emptyList()
+                }
+
                 val visionText = com.google.android.gms.tasks.Tasks.await(textRecognizer.process(image))
                 val rawText = visionText.text
-                bitmap.recycle()
-                Log.d("DocumentExtraction", "Extracted OCR text (${rawText.length} chars) from image with rotation $rotationDegrees")
+                Log.d("DocumentExtraction", "Extracted OCR text (${rawText.length} chars):\n$rawText")
+
+                if (rawText.isBlank()) {
+                    Log.w("DocumentExtraction", "OCR extracted blank text from image")
+                    return@withContext emptyList()
+                }
+
                 FinancialTextParser.extractTransactionsFromText(rawText, ExtractionSource.IMAGE_RECEIPT)
             } catch (e: Exception) {
-                Log.e("DocumentExtraction", "Error extracting from image", e)
+                Log.e("DocumentExtraction", "Error during OCR extraction from image", e)
                 emptyList()
+            } finally {
+                bitmap?.recycle()
+                try { tempFile?.delete() } catch (_: Exception) {}
             }
         }
     }
 
-    private fun getExifOrientationDegrees(context: Context, uri: Uri): Int {
+    private fun getExifOrientationDegrees(filePath: String): Int {
         return try {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val exif = ExifInterface(stream)
-                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                    else -> 0
-                }
-            } ?: 0
+            val exif = ExifInterface(filePath)
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
         } catch (_: Exception) {
             0
         }
