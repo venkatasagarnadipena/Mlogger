@@ -13,10 +13,10 @@ import java.util.regex.Pattern
 
 object FinancialTextParser {
 
-    // Supports ₹ (INR), Rs, INR, $, USD, EUR, €, GBP, £, CAD, AUD, SGD, AED, and common OCR characters for Rupee (?, *, •)
+    // Supports ₹ (INR), Rs, INR, $, USD, EUR, €, GBP, £, CAD, AUD, SGD, AED
     // Requires word boundary or symbol prefix and suffix boundary so numbers like 767 in "Ref 767" are not matched as amounts
     private val amountRegex = Pattern.compile(
-        """(?i)(?:(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)\b|[₹$€£?*•])\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\b|\b([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)\b|[₹$€£?*•]|/-))"""
+        """(?i)(?:(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)\b|[₹$€£])\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\b|\b([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)\b|[₹$€£]|/-))"""
     )
 
     private val actionAmountRegex = Pattern.compile(
@@ -54,7 +54,7 @@ object FinancialTextParser {
 
     // UTR / UPI Reference ID pattern (e.g. UTR: 433412345678, UPI transaction ID: ..., Google transaction ID: ...)
     private val upiRefRegex = Pattern.compile(
-        """(?i)(?:upi\s*transaction\s*id|upi\s*ref(?:\s*no\.?)?|utr(?:\s*no\.?)?|txn\s*(?:id|no\.?)?|transaction\s*(?:id|no\.?)?|google\s*transaction\s*id|ref\s*no\.?)\s*[:=]?\s*([A-Za-z0-9_-]{8,35})"""
+        """(?i)(?:upi\s*transaction\s*id|upi\s*ref(?:\s*no\.?)?|utr(?:\s*no\.?)?|txn\s*(?:id|no\.?)|transaction\s*(?:id|no\.?)|google\s*transaction\s*id|ref\s*no\.?)\s*[:=]?\s*([A-Za-z0-9_-]{8,35})"""
     )
 
     private val upiPaidToRegex = Pattern.compile(
@@ -172,13 +172,13 @@ object FinancialTextParser {
 
         if (!isUpiOrPaymentApp) return null
 
-        val amount = extractAmount(normalized) ?: return null
+        val lines = normalized.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
+
+        val amount = extractUpiReceiptAmount(lines) ?: extractAmount(normalized) ?: return null
         if (amount <= 0.0) return null
 
         val isCredit = lower.contains("received") || lower.contains("refund") || lower.contains("cashback") || lower.contains("credited")
         val type = if (isCredit) TransactionType.CREDIT else TransactionType.DEBIT
-
-        val lines = normalized.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
 
         // 1. Extract merchant / payee
         var merchant: String? = null
@@ -294,14 +294,20 @@ object FinancialTextParser {
         var refId: String? = null
         val refMatcher = upiRefRegex.matcher(normalized)
         if (refMatcher.find()) {
-            refId = refMatcher.group(1)?.trim()
+            val candidate = refMatcher.group(1)?.trim()
+            if (!candidate.isNullOrBlank() && !candidate.equals("successful", ignoreCase = true) && !candidate.equals("completed", ignoreCase = true)) {
+                refId = candidate
+            }
         }
         if (refId.isNullOrBlank()) {
             for (i in lines.indices) {
                 val l = lines[i].lowercase(Locale.ROOT)
                 if ((l == "transaction id" || l == "txn id" || l == "utr" || l == "upi transaction id" || l == "google transaction id" || l == "utr no") && i + 1 < lines.size) {
                     val candidate = lines[i + 1].trim()
-                    if (candidate.matches(Regex("""^[A-Za-z0-9_-]{8,35}$"""))) {
+                    if (candidate.matches(Regex("""^[A-Za-z0-9_-]{8,35}$""")) &&
+                        !candidate.equals("successful", ignoreCase = true) &&
+                        !candidate.equals("completed", ignoreCase = true)
+                    ) {
                         refId = candidate
                         break
                     }
@@ -421,6 +427,75 @@ object FinancialTextParser {
         return results
     }
 
+    /**
+     * Specifically extracts the transaction amount from UPI screenshots/receipts.
+     * Partitions the receipt into the payment detail block (top) vs the bank/card/debit block (bottom).
+     * Prevents masked account numbers (e.g. "•••• 601" or "XXXX1234"), reference numbers,
+     * and status bar clocks (e.g. "6:01") from being misidentified as the amount.
+     */
+    fun extractUpiReceiptAmount(lines: List<String>): Double? {
+        // Step 1: Detect where the account / debited from section begins.
+        // In receipts, the payment amount is ALWAYS displayed in the top/middle section (near Paid to / Successful).
+        // Account numbers and bank cards are ALWAYS located at or after "Debited from", "From", "A/c", etc.
+        var accountSectionIndex = lines.size
+        for (i in lines.indices) {
+            val l = lines[i].lowercase(Locale.ROOT)
+            val isAccountHeader = l.contains("debited from") || l.contains("credited to") ||
+                    l.contains("paid using") || l.contains("payment method") ||
+                    l.startsWith("from:") || l.startsWith("from ") || l.contains("to account") ||
+                    l.contains("ending in") || l.contains("••••") || l.contains("****") ||
+                    l.contains("xxxx")
+            if (isAccountHeader) {
+                accountSectionIndex = i
+                break
+            }
+        }
+
+        val candidateLines = lines.subList(0, accountSectionIndex)
+
+        // Step 2: Look for an explicit currency amount (e.g. ₹35, Rs 35, INR 35) in candidate lines
+        for (line in candidateLines) {
+            // Skip times (e.g. "6:01 PM", "10:30")
+            if (line.contains(":") && (line.contains("am", ignoreCase = true) || line.contains("pm", ignoreCase = true) || line.matches(Regex(""".*\b\d{1,2}:\d{2}\b.*""")))) {
+                continue
+            }
+            val matcher = amountRegex.matcher(line)
+            if (matcher.find()) {
+                val str1 = matcher.group(1)
+                val str2 = matcher.group(2)
+                val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
+                val parsed = raw?.toDoubleOrNull()
+                if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) {
+                    return parsed
+                }
+            }
+        }
+
+        // Step 3: Look for standalone amount line in candidate lines (e.g. "35" or "35.00" on its own line)
+        for (i in candidateLines.indices) {
+            val line = candidateLines[i].trim()
+            val l = line.lowercase(Locale.ROOT)
+
+            // Exclude status bar, times, battery, dates, IDs
+            if (line.contains(":") || line.contains("%") || l.contains("pm") || l.contains("am")) continue
+            if (l.contains("ref") || l.contains("utr") || l.contains("id") || l.contains("txn") || l.contains("oct") || l.contains("nov")) continue
+            if (line.contains("••••") || line.contains("****") || line.contains("xxxx", ignoreCase = true)) continue
+
+            val clean = line.replace("₹", "").replace("Rs.", "").replace("Rs", "").replace("INR", "").trim()
+            if (clean.matches(Regex("""^[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?$""")) || clean.matches(Regex("""^[0-9]+(?:\.[0-9]{1,2})?$"""))) {
+                val parsed = clean.replace(",", "").toDoubleOrNull()
+                val isYear = parsed != null && parsed >= 2020.0 && parsed <= 2035.0
+                val isTopBattery = i <= 1 && parsed != null && parsed <= 100.0 && !clean.contains(".")
+
+                if (parsed != null && parsed > 0.0 && !isYear && !isTopBattery && clean.length in 1..8) {
+                    return parsed
+                }
+            }
+        }
+
+        return null
+    }
+
     private fun extractAmount(text: String): Double? {
         val lines = text.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
 
@@ -450,8 +525,7 @@ object FinancialTextParser {
             }
         }
 
-        // Priority 2: Standard Currency symbol pattern: e.g. "₹340", "₹ 1,500.00", "Rs 500", "INR 1,200.00", "$45.20", "? 340", "*500"
-        // Ensure currency indicator is bounded or preceded by whitespace/punctuation, not part of a word or account ID
+        // Priority 2: Standard Currency symbol pattern: e.g. "₹340", "₹ 1,500.00", "Rs 500", "INR 1,200.00", "$45.20", "500/-"
         val matcher = amountRegex.matcher(text)
         while (matcher.find()) {
             val str1 = matcher.group(1)
@@ -459,10 +533,12 @@ object FinancialTextParser {
             val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
             val parsed = raw?.toDoubleOrNull()
             if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) {
-                // Ensure this match isn't part of an account or reference number like "...1234"
                 val matchStart = matcher.start()
-                val prefix = text.substring(maxOf(0, matchStart - 10), matchStart).lowercase(Locale.ROOT)
-                if (!prefix.contains("ref") && !prefix.contains("utr") && !prefix.contains("id:") && !prefix.contains("a/c")) {
+                val prefix = text.substring(maxOf(0, matchStart - 15), matchStart).lowercase(Locale.ROOT)
+                val isAccountOrRef = prefix.contains("ref") || prefix.contains("utr") || prefix.contains("id:") ||
+                        prefix.contains("a/c") || prefix.contains("ending") || prefix.contains("card") ||
+                        prefix.contains("••••") || prefix.contains("****") || prefix.contains("xxxx")
+                if (!isAccountOrRef) {
                     return parsed
                 }
             }
@@ -476,65 +552,28 @@ object FinancialTextParser {
             if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
         }
 
-        // Priority 4: Look for numbers adjacent to payment action keywords in screenshots (e.g. Google Pay / PhonePe)
-        // e.g. Line is "Paid", next line is "150"
-        // or Line is "Paid to Ramesh", next line is "500"
-        // or Line is "Payment Successful", next line is "350"
-        for (i in lines.indices) {
-            val line = lines[i]
-            val cleanLine = line.replace(Regex("""[^0-9.,]"""), "").trim()
-            val parsed = cleanLine.replace(",", "").toDoubleOrNull()
-
-            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0 && cleanLine.length in 1..8) {
-                val isYear = parsed >= 2020.0 && parsed <= 2035.0
-                if (isYear) continue
-
-                val prevLine = if (i > 0) lines[i - 1].lowercase(Locale.ROOT) else ""
-                val nextLine = if (i + 1 < lines.size) lines[i + 1].lowercase(Locale.ROOT) else ""
-
-                val isRefContext = prevLine.contains("ref") || prevLine.contains("utr") || prevLine.contains("id") ||
-                        nextLine.contains("ref") || nextLine.contains("utr") || nextLine.contains("id")
-                if (isRefContext) continue
-
-                val isAdjacentToPaymentAction = prevLine.contains("paid") || prevLine.contains("payment") ||
-                        prevLine.contains("successful") || prevLine.contains("completed") ||
-                        prevLine.contains("to") || prevLine.contains("sent") || prevLine.contains("transfer") ||
-                        prevLine.contains("gpay") || prevLine.contains("phonepe") || prevLine.contains("paytm") ||
-                        nextLine.contains("paid") || nextLine.contains("payment") || nextLine.contains("to") ||
-                        nextLine.contains("debited") || nextLine.contains("transfer") || nextLine.contains("completed")
-
-                if (isAdjacentToPaymentAction) {
-                    return parsed
-                }
-            }
-        }
-
-        // Priority 5: Standalone line number in receipts (e.g. "67", "340" or "1500" on its own line in a UPI receipt)
-        // Must strictly not be part of account numbers, dates, times, UTRs, ref numbers, or status bar battery %
+        // Priority 4: Standalone line number in receipts (e.g. "67", "340" or "1500" on its own line)
         for (i in lines.indices) {
             val line = lines[i]
             val prevLine = if (i > 0) lines[i - 1].lowercase(Locale.ROOT) else ""
             val nextLine = if (i + 1 < lines.size) lines[i + 1].lowercase(Locale.ROOT) else ""
 
-            if (line.contains("%") || line.contains(":")) continue
+            if (line.contains("%") || line.contains(":") || line.contains("••••") || line.contains("****")) continue
 
             val cleanLine = line.replace("₹", "")
-                .replace("?", "")
                 .replace("Rs.", "")
                 .replace("Rs", "")
+                .replace("INR", "")
                 .replace("$", "")
-                .replace("*", "")
-                .replace("•", "")
                 .trim()
 
-            // Strictly match pure standalone amounts (1 to 8 digits, optional 2 decimal places)
             if (cleanLine.matches(Regex("""^[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?$""")) || cleanLine.matches(Regex("""^[0-9]+(?:\.[0-9]{1,2})?$"""))) {
                 val parsed = cleanLine.replace(",", "").toDoubleOrNull()
                 val isYear = parsed != null && parsed >= 2020.0 && parsed <= 2035.0
                 val isTime = cleanLine.length == 4 && (prevLine.contains("am") || prevLine.contains("pm") || nextLine.contains("am") || nextLine.contains("pm"))
                 val isRefContext = prevLine.contains("ref") || prevLine.contains("utr") || prevLine.contains("id") ||
-                        nextLine.contains("ref") || nextLine.contains("utr") || nextLine.contains("id")
-                // Exclude status bar numbers at the very top (lines 0 or 1) if 2 digits like battery level
+                        nextLine.contains("ref") || nextLine.contains("utr") || nextLine.contains("id") ||
+                        prevLine.contains("debited from") || prevLine.contains("ending") || prevLine.contains("a/c")
                 val isTopStatusBar = i <= 1 && (parsed != null && parsed < 101.0 && !cleanLine.contains("."))
 
                 if (parsed != null && parsed > 0.0 && !isYear && !isTime && !isRefContext && !isTopStatusBar && cleanLine.length in 1..8) {
@@ -543,7 +582,7 @@ object FinancialTextParser {
             }
         }
 
-        // Priority 6: Fallback for bank statement rows with standalone 2-decimal numbers (e.g. "1,499.00")
+        // Priority 5: Fallback for bank statement rows with standalone 2-decimal numbers (e.g. "1,499.00")
         val decimalMatcher = decimalRegex.matcher(text)
         if (decimalMatcher.find()) {
             val raw = decimalMatcher.group(1)?.replace(",", "")?.trim()

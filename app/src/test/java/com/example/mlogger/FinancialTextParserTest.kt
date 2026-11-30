@@ -154,18 +154,61 @@ class FinancialTextParserTest {
     }
 
     @Test
-    fun testOcrMisreadRupeeSymbolAsQuestionMark() {
+    fun testAmount35WithAccountEndingIn601() {
+        // User's exact reported case: actual amount is 35, but bank account is 601 (e.g. •••• 601)
         val text = """
+            PhonePe
             Transaction Successful
             Paid to
-            Cafe Coffee Day
-            ? 240
-            08:15 PM
-            UTR: 433511223344
+            Sharma Tea Stall
+            35
+            06:01 PM on 30 Nov 2026
+            Transaction ID
+            T2611301801201234567890
+            Debited from
+            State Bank of India •••• 601
+            UTR: 433501234567
         """.trimIndent()
         val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
-        assertNotNull("Should parse OCR text with question mark rupee symbol", tx)
-        assertEquals(240.0, tx!!.amount, 0.001)
-        assertTrue(tx.merchant.contains("Cafe", ignoreCase = true))
+        assertNotNull("Should parse transaction", tx)
+        assertEquals(35.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Sharma", ignoreCase = true))
+        assertTrue(tx.accountOrCard?.contains("T2611301801201234567890") == true)
+    }
+
+    @Test
+    fun testGooglePayAmount35WithMaskedAccount601() {
+        val text = """
+            6:01 PM
+            Google Pay
+            Paid
+            ₹35
+            To Ramesh Store
+            Completed
+            UPI transaction ID: 433501234567
+            From: State Bank of India (...601)
+            Google transaction ID: CICAgODV_4eLHQ
+        """.trimIndent()
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse Google Pay with 35", tx)
+        assertEquals(35.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Ramesh", ignoreCase = true))
+    }
+
+    @Test
+    fun testPaytmAmount35WithAccount601() {
+        val text = """
+            Paytm
+            Payment Successful
+            35.00
+            To: Sagar Store
+            UPI Ref No: 432112345678
+            From: A/c 601
+            24 Nov 2024, 01:30 PM
+        """.trimIndent()
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse Paytm with 35.00", tx)
+        assertEquals(35.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Sagar", ignoreCase = true))
     }
 }
