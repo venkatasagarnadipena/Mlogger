@@ -41,7 +41,7 @@ object FinancialTextParser {
     )
 
     private val merchantRegex = Pattern.compile(
-        """(?i)(?:at|to|towards|vpa|paid to|info|for|merchant)\s+([A-Za-z0-9&._\s-]{2,35}?)(?:(?:on|\.|\s+ref|\s+avl|\s+balance|\s+thru|\s+via|\s+card|\s+a\/c)|$)"""
+        """(?i)(?:at|to|towards|vpa|paid to|info|for|merchant)\s+([A-Za-z0-9&._\s-]{2,40}?)(?:(?:on\s+\d|\.|\s+ref|\s+avl|\s+balance|\s+thru|\s+via|\s+card|\s+a\/c|\s+upi\/)|$)"""
     )
 
     private val accountRegex = Pattern.compile(
@@ -223,8 +223,11 @@ object FinancialTextParser {
                     }
                 }
 
-                if ((lineLower.startsWith("paid to") || lineLower.startsWith("payment to") || lineLower.startsWith("transfer to") || lineLower.startsWith("to:")) && lines[i].length > 6) {
-                    val candidate = lines[i].substringAfter("to", "").replace(":", "").trim()
+                if ((lineLower.startsWith("paid to") || lineLower.startsWith("payment to") || lineLower.startsWith("transfer to") || lineLower.startsWith("to:") || lineLower.startsWith("to ")) && lines[i].length > 3) {
+                    val candidate = if (lineLower.startsWith("to:")) lines[i].substringAfter("to:").trim()
+                    else if (lineLower.startsWith("to ")) lines[i].substringAfter("to ").trim()
+                    else lines[i].substringAfter("to", "").replace(":", "").trim()
+
                     if (candidate.length in 2..45 && !candidate.matches(Regex("""^[0-9,.]+$"""))) {
                         merchant = candidate
                         break
@@ -419,18 +422,52 @@ object FinancialTextParser {
     }
 
     private fun extractAmount(text: String): Double? {
-        // 1. Currency symbol pattern: e.g. "₹340", "₹ 1,500.00", "Rs 500", "INR 1,200.00", "$45.20", "500/-"
-        // Ensure currency indicator is bounded or preceded by whitespace/punctuation, not part of a word
+        val lines = text.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
+
+        // Priority 1: Check lines explicitly labeled as Amount / Total / Paid (e.g. "Amount: ₹67.00", "Total Paid: 340")
+        for (line in lines) {
+            val l = line.lowercase(Locale.ROOT)
+            val isExplicitAmountLine = l.startsWith("amount") || l.startsWith("amt") ||
+                    l.startsWith("total paid") || l.startsWith("paid amount") ||
+                    l.startsWith("transaction amount") || l.startsWith("txn amount") ||
+                    l.startsWith("debited amount") || l.startsWith("credited amount")
+
+            if (isExplicitAmountLine) {
+                val lineMatcher = amountRegex.matcher(line)
+                if (lineMatcher.find()) {
+                    val str1 = lineMatcher.group(1)
+                    val str2 = lineMatcher.group(2)
+                    val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
+                    val parsed = raw?.toDoubleOrNull()
+                    if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
+                }
+                val decMatcher = decimalRegex.matcher(line)
+                if (decMatcher.find()) {
+                    val parsed = decMatcher.group(1)?.replace(",", "")?.trim()?.toDoubleOrNull()
+                    if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
+                }
+            }
+        }
+
+        // Priority 2: Standard Currency symbol pattern: e.g. "₹340", "₹ 1,500.00", "Rs 500", "INR 1,200.00", "$45.20", "500/-"
+        // Ensure currency indicator is bounded or preceded by whitespace/punctuation, not part of a word or account ID
         val matcher = amountRegex.matcher(text)
-        if (matcher.find()) {
+        while (matcher.find()) {
             val str1 = matcher.group(1)
             val str2 = matcher.group(2)
             val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
             val parsed = raw?.toDoubleOrNull()
-            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
+            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) {
+                // Ensure this match isn't part of an account or reference number like "...1234"
+                val matchStart = matcher.start()
+                val prefix = text.substring(maxOf(0, matchStart - 10), matchStart).lowercase(Locale.ROOT)
+                if (!prefix.contains("ref") && !prefix.contains("utr") && !prefix.contains("id:") && !prefix.contains("a/c")) {
+                    return parsed
+                }
+            }
         }
 
-        // 2. Action word pattern: e.g. "debited by 500.00", "spent 45.00", "paid 120.00"
+        // Priority 3: Action word pattern: e.g. "debited by 500.00", "spent 45.00", "paid 120.00"
         val actionMatcher = actionAmountRegex.matcher(text)
         if (actionMatcher.find()) {
             val raw = actionMatcher.group(1)?.replace(",", "")?.trim()
@@ -438,31 +475,40 @@ object FinancialTextParser {
             if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
         }
 
-        // 3. Fallback for bank statement rows with standalone 2-decimal numbers (e.g. "1,499.00")
-        val decimalMatcher = decimalRegex.matcher(text)
-        if (decimalMatcher.find()) {
-            val raw = decimalMatcher.group(1)?.replace(",", "")?.trim()
-            val parsed = raw?.toDoubleOrNull()
-            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
-        }
+        // Priority 4: Standalone line number in receipts (e.g. "67", "340" or "1500" on its own line in a UPI receipt)
+        // Must strictly not be part of account numbers, dates, times, UTRs, or ref numbers
+        for (i in lines.indices) {
+            val line = lines[i]
+            val prevLine = if (i > 0) lines[i - 1].lowercase(Locale.ROOT) else ""
+            val nextLine = if (i + 1 < lines.size) lines[i + 1].lowercase(Locale.ROOT) else ""
 
-        // 4. Standalone line number in receipts (e.g. "67", "340" or "1500" on its own line after Paid to / Payment Successful)
-        val lines = text.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
-        for (line in lines) {
             val cleanLine = line.replace("₹", "")
                 .replace("?", "")
                 .replace("Rs.", "")
                 .replace("Rs", "")
                 .replace("$", "")
                 .trim()
-            // Strictly match pure standalone amounts, rejecting long account/UTR numbers, dates, or telephone numbers
+
+            // Strictly match pure standalone amounts (1 to 8 digits, optional 2 decimal places)
             if (cleanLine.matches(Regex("""^[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?$""")) || cleanLine.matches(Regex("""^[0-9]+(?:\.[0-9]{1,2})?$"""))) {
                 val parsed = cleanLine.replace(",", "").toDoubleOrNull()
-                // Avoid matching a year (e.g. 2024..2030), phone numbers, or reference IDs
-                if (parsed != null && parsed > 0.0 && (parsed < 2020.0 || parsed > 2035.0) && cleanLine.length in 1..8) {
+                val isYear = parsed != null && parsed >= 2020.0 && parsed <= 2035.0
+                val isTime = cleanLine.length == 4 && (prevLine.contains("am") || prevLine.contains("pm") || nextLine.contains("am") || nextLine.contains("pm"))
+                val isRefContext = prevLine.contains("ref") || prevLine.contains("utr") || prevLine.contains("id") ||
+                        nextLine.contains("ref") || nextLine.contains("utr") || nextLine.contains("id")
+
+                if (parsed != null && parsed > 0.0 && !isYear && !isTime && !isRefContext && cleanLine.length in 1..8) {
                     return parsed
                 }
             }
+        }
+
+        // Priority 5: Fallback for bank statement rows with standalone 2-decimal numbers (e.g. "1,499.00")
+        val decimalMatcher = decimalRegex.matcher(text)
+        if (decimalMatcher.find()) {
+            val raw = decimalMatcher.group(1)?.replace(",", "")?.trim()
+            val parsed = raw?.toDoubleOrNull()
+            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
         }
 
         return null

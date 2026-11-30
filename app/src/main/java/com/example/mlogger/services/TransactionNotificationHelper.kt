@@ -69,7 +69,7 @@ object TransactionNotificationHelper {
         val amountDisplay = "$currency${String.format(Locale.US, "%.2f", transaction.amount)}"
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(com.example.mlogger.R.drawable.ic_stat_mlogger)
             .setContentTitle("New Transaction Detected")
             .setContentText("$amountDisplay • $merchantDisplay on ${transaction.date}. Tap to review.")
             .setStyle(

@@ -705,9 +705,8 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Spending Transactions List for Current Period
-        val activeExpenses = currentPlan?.let { AppDataRepository.getPlanExpenses(it.id) }
-            ?.takeIf { it.isNotEmpty() } ?: AppDataRepository.currentPeriodExpenses
+        // Spending Transactions List: Show at least the 50 most recent transactions with latest first
+        val activeExpenses = AppDataRepository.expenses.take(50)
 
         if (activeExpenses.isEmpty()) {
                 CardContainer(
