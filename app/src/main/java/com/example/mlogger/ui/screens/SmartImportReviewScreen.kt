@@ -159,6 +159,8 @@ fun SmartImportReviewScreen(
     var showSmsDateFilterDialog by remember { mutableStateOf(false) }
     var showSmsRestrictionDialog by remember { mutableStateOf(false) }
     var showPasteTextDialog by remember { mutableStateOf(false) }
+    var showScannedTextReviewDialog by remember { mutableStateOf(false) }
+    var scannedTextToReview by remember { mutableStateOf("") }
     var editingTransaction by remember { mutableStateOf<ExtractedTransaction?>(null) }
 
     var isNotificationAccessGranted by remember {
@@ -211,13 +213,18 @@ fun SmartImportReviewScreen(
             coroutineScope.launch {
                 isProcessing = true
                 processingMessage = "Performing on-device OCR on screenshot/receipt..."
-                val extracted = DocumentExtractionService.extractFromImage(context, uri)
+                val result = DocumentExtractionService.extractFromImageDetailed(context, uri)
                 isProcessing = false
-                if (extracted.isNotEmpty()) {
-                    AppDataRepository.addPendingExtractedTransactions(extracted)
-                    Toast.makeText(context, "Captured ${extracted.size} transaction(s) from receipt! (Total pending: ${AppDataRepository.pendingExtractedTransactions.size})", Toast.LENGTH_SHORT).show()
+                if (result.transactions.isNotEmpty()) {
+                    AppDataRepository.addPendingExtractedTransactions(result.transactions)
+                    Toast.makeText(context, "Captured ${result.transactions.size} transaction(s) from receipt! (Total pending: ${AppDataRepository.pendingExtractedTransactions.size})", Toast.LENGTH_SHORT).show()
+                } else if (result.errorMessage != null) {
+                    Toast.makeText(context, result.errorMessage, Toast.LENGTH_LONG).show()
+                } else if (result.rawText.isNotBlank()) {
+                    scannedTextToReview = result.rawText
+                    showScannedTextReviewDialog = true
                 } else {
-                    Toast.makeText(context, "Could not find transaction in image. Ensure amount & payee are clear, or use 'Paste Text'.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "No text detected in this image. Please ensure the screenshot is clear.", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -826,6 +833,25 @@ fun SmartImportReviewScreen(
             )
         }
 
+        if (showScannedTextReviewDialog) {
+            ScannedTextReviewDialog(
+                scannedText = scannedTextToReview,
+                onDismiss = { showScannedTextReviewDialog = false },
+                onConfirm = { editedText ->
+                    showScannedTextReviewDialog = false
+                    coroutineScope.launch {
+                        val extracted = FinancialTextParser.extractTransactionsFromText(editedText, ExtractionSource.IMAGE_RECEIPT)
+                        if (extracted.isNotEmpty()) {
+                            AppDataRepository.addPendingExtractedTransactions(extracted)
+                            Toast.makeText(context, "Captured ${extracted.size} transaction(s)!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Could not extract amounts. You can edit the text and retry.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            )
+        }
+
         if (showSmsRestrictionDialog) {
             SmsRestrictionExplanationDialog(
                 onDismiss = { showSmsRestrictionDialog = false },
@@ -1374,6 +1400,78 @@ fun PasteTextImportDialog(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AccentPurple),
                         enabled = textInput.isNotBlank()
+                    ) {
+                        Text("Extract Transaction", color = TextWhite)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ScannedTextReviewDialog(
+    scannedText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var editableText by remember { mutableStateOf(scannedText) }
+    Dialog(onDismissRequest = onDismiss) {
+        CardContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            cornerRadius = 24.dp,
+            backgroundColor = CardBackground,
+            borderColor = CardBorder,
+            contentPadding = PaddingValues(20.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    text = "Scanned Receipt Text",
+                    color = TextWhite,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "OCR read the text below from your receipt. You can review or adjust it before extracting:",
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+
+                OutlinedTextField(
+                    value = editableText,
+                    onValueChange = { editableText = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextWhite,
+                        unfocusedTextColor = TextWhite,
+                        focusedBorderColor = AccentPurple,
+                        unfocusedBorderColor = CardBorder,
+                        focusedContainerColor = CardBackgroundElevated,
+                        unfocusedContainerColor = CardBackgroundElevated
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = TextMuted)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            if (editableText.isNotBlank()) {
+                                onConfirm(editableText.trim())
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPurple),
+                        enabled = editableText.isNotBlank()
                     ) {
                         Text("Extract Transaction", color = TextWhite)
                     }

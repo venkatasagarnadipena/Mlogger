@@ -18,6 +18,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+data class OcrExtractionResult(
+    val rawText: String = "",
+    val transactions: List<ExtractedTransaction> = emptyList(),
+    val errorMessage: String? = null
+)
+
 object DocumentExtractionService {
 
     private val textRecognizer by lazy {
@@ -25,31 +31,37 @@ object DocumentExtractionService {
     }
 
     /**
-     * Extracts financial transactions from an image or screenshot (receipt, bank screen, invoice) using ML Kit.
-     * Uses ContentResolver stream decoding and handles EXIF rotation to ensure text is upright for OCR.
+     * Extracts financial transactions from an image or screenshot using ML Kit.
+     * Returns backward-compatible transaction list.
      */
     suspend fun extractFromImage(context: Context, uri: Uri): List<ExtractedTransaction> {
+        return extractFromImageDetailed(context, uri).transactions
+    }
+
+    /**
+     * Detailed OCR extraction returning raw text, transactions, and explicit error messages.
+     */
+    suspend fun extractFromImageDetailed(context: Context, uri: Uri): OcrExtractionResult {
         return withContext(Dispatchers.IO) {
             var tempFile: File? = null
             var bitmap: Bitmap? = null
             try {
-                // Preferred high-efficiency method: native InputImage from content/file URI
-                var image: InputImage? = try {
-                    InputImage.fromFilePath(context, uri)
-                } catch (e: Exception) {
-                    Log.w("DocumentExtraction", "InputImage.fromFilePath failed, falling back to temp cache file", e)
-                    null
+                // Step 1: Securely copy stream to seekable cache file to handle SAF content URIs from any gallery / picker
+                tempFile = File.createTempFile("ocr_input_", ".jpg", context.cacheDir)
+                val inputStream = context.contentResolver.openInputStream(uri)
+                    ?: return@withContext OcrExtractionResult(errorMessage = "Could not open image file from storage.")
+
+                inputStream.use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
                 }
 
-                // Fallback: Copy content stream to cache file if stream requires seekability or single-use grant
-                if (image == null) {
-                    tempFile = File.createTempFile("ocr_img_", ".tmp", context.cacheDir)
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        tempFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-
+                // Step 2: Create InputImage using local file URI, with fallback to decoded bitmap
+                val image = try {
+                    InputImage.fromFilePath(context, Uri.fromFile(tempFile))
+                } catch (e: Exception) {
+                    Log.w("DocumentExtraction", "InputImage.fromFilePath failed, decoding bitmap fallback", e)
                     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(tempFile.absolutePath, options)
                     var sampleSize = 1
@@ -57,34 +69,45 @@ object DocumentExtractionService {
                     while (maxDim / sampleSize > 2560) {
                         sampleSize *= 2
                     }
-
                     val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
                     bitmap = BitmapFactory.decodeFile(tempFile.absolutePath, decodeOptions)
                     if (bitmap != null) {
                         val rotation = getExifOrientationDegrees(tempFile.absolutePath)
-                        image = InputImage.fromBitmap(bitmap, rotation)
-                    }
+                        InputImage.fromBitmap(bitmap, rotation)
+                    } else null
                 }
 
                 if (image == null) {
                     Log.e("DocumentExtraction", "Unable to create InputImage from URI: $uri")
-                    return@withContext emptyList()
+                    return@withContext OcrExtractionResult(errorMessage = "Failed to load and decode image.")
                 }
 
+                // Step 3: Run on-device ML Kit Text Recognition
                 val visionText = com.google.android.gms.tasks.Tasks.await(textRecognizer.process(image))
                 val rawText = visionText.text
-                Log.d("DocumentExtraction", "Extracted OCR text (${rawText.length} chars):\n$rawText")
+                Log.d("DocumentExtraction", "OCR extracted ${rawText.length} characters:\n$rawText")
 
                 if (rawText.isBlank()) {
                     Log.w("DocumentExtraction", "OCR extracted blank text from image")
-                    return@withContext emptyList()
+                    return@withContext OcrExtractionResult(
+                        rawText = "",
+                        transactions = emptyList(),
+                        errorMessage = "No text was detected in this image. Please ensure the screenshot is clear."
+                    )
                 }
 
-                FinancialTextParser.extractTransactionsFromText(rawText, ExtractionSource.IMAGE_RECEIPT)
-            } catch (e: Exception) {
-                Log.e("DocumentExtraction", "Error during OCR extraction from image", e)
-                emptyList()
-            } finally {
+                val transactions = FinancialTextParser.extractTransactionsFromText(rawText, ExtractionSource.IMAGE_RECEIPT)
+                OcrExtractionResult(
+                    rawText = rawText,
+                    transactions = transactions,
+                    errorMessage = null
+                )
+            } catch (t: Throwable) {
+                Log.e("DocumentExtraction", "Error during OCR extraction from image", t)
+                OcrExtractionResult(
+                    errorMessage = "OCR Engine Error: ${t.localizedMessage ?: t.javaClass.simpleName}"
+                )
+             } finally {
                 bitmap?.recycle()
                 try { tempFile?.delete() } catch (_: Exception) {}
             }
