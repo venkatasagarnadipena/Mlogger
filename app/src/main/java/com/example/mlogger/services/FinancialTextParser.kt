@@ -11,20 +11,49 @@ import java.util.Date
 import java.util.Locale
 import java.util.regex.Pattern
 
+data class OcrSymbolInfo(
+    val text: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val confidence: Float
+)
+
+data class OcrLineObservation(
+    val text: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val confidence: Float = 1f,
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
+    val symbols: List<OcrSymbolInfo> = emptyList()
+) {
+    val height: Int get() = (bottom - top).coerceAtLeast(1)
+    val width: Int get() = (right - left).coerceAtLeast(1)
+    val centerY: Float get() = (top + bottom) / 2f
+}
+
 object FinancialTextParser {
+
+    // Supports Western (1,000,000.00), Indian (1,25,000.00), and plain numbers
+    private const val NUMBER_BODY =
+        """(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}|[0-9]+)(?:\.[0-9]{1,2})?"""
 
     // Supports ₹ (INR), Rs, INR, $, USD, EUR, €, GBP, £, CAD, AUD, SGD, AED
     // Requires word boundary or symbol prefix and suffix boundary so numbers like 767 in "Ref 767" are not matched as amounts
     private val amountRegex = Pattern.compile(
-        """(?i)(?:(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)\b|[₹$€£])\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\b|\b([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)\b|[₹$€£]|/-))"""
+        """(?i)(?:(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)(?=\s*\d|\b)|[₹$€£])\s*($NUMBER_BODY)\b|\b($NUMBER_BODY)\s*(?:\b(?:rs\.?|inr|usd|cad|aud|sgd|aed)\b|[₹$€£]|/-))"""
     )
 
     private val actionAmountRegex = Pattern.compile(
-        """(?i)\b(?:debited|credited|spent|paid|withdrawn|charged|deducted|received|transfer|transferred|amount|amt|total)\s*(?:of|for|by|with|:)?\s*(?:rs\.?|inr|₹|usd|""" + "\\$" + """|eur|€|gbp|£)?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\b"""
+        """(?i)\b(?:debited|credited|spent|paid|withdrawn|charged|deducted|received|transfer|transferred|amount|amt|total)\s*(?:of|for|by|with|:)?\s*(?:rs\.?|inr|₹|usd|""" + "\\$" + """|eur|€|gbp|£)?\s*($NUMBER_BODY)\b"""
     )
 
     private val decimalRegex = Pattern.compile(
-        """\b([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2})\b"""
+        """\b((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}|[0-9]+)\.[0-9]{2})\b"""
     )
 
     private val debitKeywords = listOf(
@@ -38,6 +67,31 @@ object FinancialTextParser {
         "credited", "received", "refund", "cashback", "cr", "deposited",
         "salary", "interest", "added to", "reversed", "received from", "deposit of",
         "payment received", "money added"
+    )
+
+    // Precompiled word-boundary regexes prevent substring false positives ("dr" in "android"/"order", "cr" in "screen", "sent" in "present")
+    private val debitKeywordPatterns = debitKeywords.map { Regex("""(?i)\b${Regex.escape(it)}\b""") }
+    private val creditKeywordPatterns = creditKeywords.map { Regex("""(?i)\b${Regex.escape(it)}\b""") }
+
+    private val confirmedTransactionPattern = Regex(
+        """(?i)\b(?:debited|credited|withdrawn|spent|deducted|transferred|auto-?debit|payment\s+successful|transaction\s+successful|paid\s+to|you\s+paid|sent\s+to|you\s+sent|received\s+from|money\s+sent|money\s+received|payment\s+of|txn\s+of|transaction\s+of|purchase\s+of|a/c\s+\S*\s*(?:debited|credited))\b|\b(?:paid|sent|received|charged)\s*(?:₹|\$|€|£|(?:rs\.?|inr|usd)\s*\d)"""
+    )
+
+    private val promoOrNonTxnPatterns = listOf(
+        Regex("""(?i)\b(?:win|earn|get|grab|claim|avail)\s+(?:cashback\s+)?up\s*to\b"""),
+        Regex("""(?i)\bflat\s+(?:₹|rs\.?|inr|\d+%)\b"""),
+        Regex("""(?i)\b\d+%\s*(?:off|discount|cashback)\b"""),
+        Regex("""(?i)\b(?:pre-?approved|loan\s+offer|apply\s+now|limited\s+time|special\s+offer|exclusive\s+offer|credit\s+score|cibil|update\s+kyc|complete\s+(?:your\s+)?kyc|kyc\s+pending)\b"""),
+        Regex("""(?i)\b(?:is\s+due|due\s+on|due\s+date|upcoming\s+bill|bill\s+reminder|pay\s+now\s+to|recharge\s+(?:now|with|for)|price\s+drop|added\s+to\s+cart|wishlist)\b"""),
+        Regex("""(?i)\b(?:unread|new\s+messages?|messages?\s+from|missed\s+call|typing\.\.\.|download\s+complet(?:e|ed)|backup\s+complet(?:e|ed)|update\s+available)\b""")
+    )
+
+    private val explicitCurrencyOrUpiMarker = Regex(
+        """(?i)(?:₹|\$\s*\d|€\s*\d|£\s*\d|/-|\b(?:rs\.?|inr|usd|aed|sgd|cad|aud|gbp|eur)(?=\s*\d|\b)|\b(?:utr|upi)\b)"""
+    )
+
+    private val accountOrRefPrefixPattern = Regex(
+        """(?i)(?:\b(?:ref(?:\s*no\.?)?|utr(?:\s*no\.?)?|txn\s*(?:id|no\.?)|order\s*(?:id|no\.?)|id|a/c|acct|account|card|ending|no\.?)\s*[:=\-#.\s]*|••••|\*{2,}|xxxx|\.\.\.)\s*$"""
     )
 
     private val merchantRegex = Pattern.compile(
@@ -70,9 +124,63 @@ object FinancialTextParser {
     )
 
     /**
+     * Returns true if text looks like a marketing promo, bill reminder, chat summary, or non-transaction alert.
+     */
+    fun isPromotionalOrNonTransaction(text: String): Boolean {
+        val hasConfirmedTxn = confirmedTransactionPattern.containsMatchIn(text)
+        if (hasConfirmedTxn) {
+            // Even if confirmed words appear, reject explicit reminder/promo offers,
+            // while allowing HyperOS/MIUI bundled notifications that prepend "N new messages".
+            val isReminderOrOffer = Regex("""(?i)\b(?:win\s+up\s*to|earn\s+up\s*to|cashback\s+up\s*to|pre-?approved|bill\s+is\s+due|pay\s+now\s+to|reminder:)\b""")
+                .containsMatchIn(text)
+            return isReminderOrOffer
+        }
+        return promoOrNonTxnPatterns.any { it.containsMatchIn(text) }
+    }
+
+    /**
+     * Strictly parses a notification (from NotificationListenerService) into an ExtractedTransaction.
+     * Prevents non-transaction alerts (chat unread counts, promotional pushes, reminders, system updates)
+     * from creating spurious pending transactions.
+     */
+    fun parseNotification(
+        sender: String,
+        body: String,
+        timestampMillis: Long? = null,
+        isPaymentApp: Boolean = false
+    ): ExtractedTransaction? {
+        if (isPromotionalOrNonTransaction(body)) return null
+
+        val hasCurrencyOrUpi = explicitCurrencyOrUpiMarker.containsMatchIn(body)
+        val hasConfirmedAction = confirmedTransactionPattern.containsMatchIn(body)
+        if (!hasCurrencyOrUpi && !hasConfirmedAction) {
+            return null
+        }
+
+        val parsed = parseSms(sender, body, timestampMillis)
+        if (parsed != null) return parsed
+
+        if (isPaymentApp) {
+            val upiTx = parsePhonePeOrGooglePay(body, ExtractionSource.SMS)
+            if (upiTx != null && timestampMillis != null && upiTx.date == getTodayFormatted()) {
+                val formatted = SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(timestampMillis))
+                return upiTx.copy(date = formatted)
+            }
+            return upiTx
+        }
+
+        return null
+    }
+
+    /**
      * Parses an individual SMS message into an ExtractedTransaction if it represents a financial event.
      */
-    fun parseSms(sender: String, body: String, timestampMillis: Long? = null): ExtractedTransaction? {
+    fun parseSms(
+        sender: String,
+        body: String,
+        timestampMillis: Long? = null,
+        skipPromoFilter: Boolean = false
+    ): ExtractedTransaction? {
         val lower = body.lowercase(Locale.ROOT)
 
         // Only reject pure authentication/verification code messages without financial movement
@@ -84,24 +192,26 @@ object FinancialTextParser {
                 lower.contains("otp to login") ||
                 lower.contains("use code") ||
                 lower.contains("otp to verify")) &&
-                !lower.contains("debited") && !lower.contains("credited") && !lower.contains("spent") && !lower.contains("withdrawn") && !lower.contains("paid")
+                !confirmedTransactionPattern.containsMatchIn(body)
 
         if (isAuthOtpOnly) return null
+        if (!skipPromoFilter && isPromotionalOrNonTransaction(body)) return null
 
         // Try PhonePe / Google Pay / UPI specific parsing first for highest accuracy
-        val upiParsed = parsePhonePeOrGooglePay(body, ExtractionSource.SMS)
+        val upiParsed = parsePhonePeOrGooglePay(body, ExtractionSource.SMS, timestampMillis)
         if (upiParsed != null) {
-            if (timestampMillis != null && upiParsed.date == getTodayFormatted()) {
+            if (timestampMillis != null && timestampMillis > 0L && upiParsed.date == getTodayFormatted()) {
                 val formatted = SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(timestampMillis))
                 return upiParsed.copy(date = formatted)
             }
             return upiParsed
         }
 
-        val isDebit = debitKeywords.any { lower.contains(it) }
-        val isCredit = creditKeywords.any { lower.contains(it) }
+        val isDebit = debitKeywordPatterns.any { it.containsMatchIn(body) }
+        val isCredit = creditKeywordPatterns.any { it.containsMatchIn(body) }
+        val hasTxnContext = Regex("""(?i)\b(?:txn|transaction|a/c|acct|account)\b""").containsMatchIn(body)
 
-        if (!isDebit && !isCredit && !lower.contains("txn") && !lower.contains("transact") && !lower.contains("a/c") && !lower.contains("acct")) {
+        if (!isDebit && !isCredit && !hasTxnContext) {
             return null
         }
 
@@ -110,7 +220,9 @@ object FinancialTextParser {
 
         val type = if (isCredit && !isDebit) TransactionType.CREDIT else TransactionType.DEBIT
         val merchant = extractMerchant(body) ?: sanitizeSender(sender)
-        val date = extractDate(body) ?: (if (timestampMillis != null) SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(timestampMillis)) else getTodayFormatted())
+        val validTs = timestampMillis?.takeIf { it > 0L }
+        val date = extractDate(body) ?: (if (validTs != null) SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(validTs)) else getTodayFormatted())
+        val timestamp = extractTime(body) ?: validTs?.let { formatTime(it) } ?: getCurrentTimeFormatted()
         val account = extractAccount(body)
         val paymentMethod = detectPaymentMethod(body)
         val (category, subcategory) = categorize(merchant, body)
@@ -126,7 +238,8 @@ object FinancialTextParser {
             paymentMethod = paymentMethod,
             source = ExtractionSource.SMS,
             rawText = body,
-            accountOrCard = account
+            accountOrCard = account,
+            timestamp = timestamp
         )
 
         validateAndCheckDuplicate(transaction)
@@ -178,7 +291,8 @@ object FinancialTextParser {
                 paymentMethod = "UPI / QR",
                 source = source,
                 rawText = rawUri.take(300),
-                accountOrCard = pa ?: (if (!tr.isNullOrBlank()) "Ref: $tr" else null)
+                accountOrCard = pa ?: (if (!tr.isNullOrBlank()) "Ref: $tr" else null),
+                timestamp = extractTime(text) ?: getCurrentTimeFormatted()
             )
             validateAndCheckDuplicate(tx)
             return tx
@@ -188,17 +302,201 @@ object FinancialTextParser {
     }
 
     /**
-     * Parses PhonePe, Google Pay, and UPI shared text or OCR receipts.
-     * Extracts exact amount (₹/INR), merchant/payee, date, reference/UTR/Txn ID, type, and sets payment method to UPI / QR.
+     * Spatial OCR entry point that reconstructs visual reading order from ML Kit bounding boxes,
+     * scores currency/amount candidates using font height + semantic context, and validates
+     * against leading-digit OCR artifacts (e.g. ₹57 misread as ₹857).
      */
-    fun parsePhonePeOrGooglePay(text: String, source: ExtractionSource): ExtractedTransaction? {
-        val normalized = text
+    fun extractTransactionsFromOcrObservations(
+        observations: List<OcrLineObservation>,
+        fallbackRawText: String,
+        source: ExtractionSource = ExtractionSource.IMAGE_RECEIPT
+    ): List<ExtractedTransaction> {
+        if (observations.isEmpty()) {
+            return extractTransactionsFromText(fallbackRawText, source)
+        }
+
+        val orderedObservations = reconstructVisualRows(observations)
+        val reconstructedText = orderedObservations.joinToString("\n") { it.text }
+        val normalized = normalizeFinancialText(reconstructedText)
+
+        if (normalized.contains("upi://pay", ignoreCase = true)) {
+            val upiUriResult = parseUpiUri(normalized, source)
+            if (upiUriResult != null) return listOf(upiUriResult)
+        }
+
+        val upiSingle = parsePhonePeOrGooglePayInternal(
+            text = normalized,
+            source = source,
+            timestampMillis = null,
+            observations = orderedObservations
+        )
+        if (upiSingle != null) {
+            return listOf(upiSingle)
+        }
+
+        val fallback = extractTransactionsFromText(reconstructedText, source)
+        if (fallback.isNotEmpty()) return fallback
+        return extractTransactionsFromText(fallbackRawText, source)
+    }
+
+    /**
+     * Exposes spatial candidate scoring for DocumentExtractionService's verification crop step.
+     */
+    fun findTopAmountObservation(observations: List<OcrLineObservation>): Pair<OcrLineObservation, Double>? {
+        if (observations.isEmpty()) return null
+        val ordered = reconstructVisualRows(observations)
+        val lines = ordered.map { normalizeFinancialText(it.text) }
+        val best = selectBestAmountCandidate(lines, ordered) ?: return null
+        val obs = best.observation ?: ordered.getOrNull(best.lineIndex) ?: return null
+        return obs to best.amount
+    }
+
+    private fun normalizeFinancialText(text: String): String {
+        return text
             .replace('\u00A0', ' ')
             .replace('\u202F', ' ')
             .replace('\u2007', ' ')
             .replace(Regex("""(?i)([₹\?]|rs\.?|inr)\s*\n+\s*([0-9])"""), "$1 $2")
             .replace(Regex("""(?i)(?:^|[\s\n])\?(\s*[0-9,]+(?:\.[0-9]{1,2})?)"""), " ₹$1")
             .replace(Regex("""(?i)(?:^|[\s\n])R(?:e|s)?\.?\s*([0-9,]+(?:\.[0-9]{1,2})?)"""), " ₹$1")
+            // Join OCR-split decimals/commas inside numbers like "1, 500 . 00"
+            .replace(Regex("""(\d)\s*,\s*(\d{2,3})"""), "$1,$2")
+            .replace(Regex("""(\d)\s*\.\s*(\d{2})\b"""), "$1.$2")
+    }
+
+    /**
+     * Sorts ML Kit lines into visual top-to-bottom, left-to-right reading order and merges
+     * horizontally adjacent currency+number pairs (e.g. "₹" block next to "57" block).
+     */
+    fun reconstructVisualRows(observations: List<OcrLineObservation>): List<OcrLineObservation> {
+        if (observations.isEmpty()) return emptyList()
+
+        val statusBarRegex = Regex("""(?i)^(?:\d{1,2}:\d{2}(?:\s*[ap]m)?|\d{1,3}%|[45]g|lte|volte|wi-?fi|[\d.]+\s*[km]b/s|\d+\s*b/s)$""")
+        val filtered = observations.filter { obs ->
+            val trimmed = obs.text.trim()
+            if (trimmed.isBlank()) return@filter false
+            val isTopBar = obs.imageHeight > 0 && obs.top < obs.imageHeight * 0.048f
+            if (isTopBar && !trimmed.contains("₹") && !trimmed.contains("paid", ignoreCase = true) && !trimmed.contains("payment", ignoreCase = true)) {
+                val tokens = trimmed.split(Regex("""\s+"""))
+                if (tokens.all { statusBarRegex.matches(it) }) {
+                    return@filter false
+                }
+            }
+            true
+        }
+
+        val sortedByTop = filtered.sortedWith(compareBy<OcrLineObservation> { it.top }.thenBy { it.left })
+        val rows = mutableListOf<MutableList<OcrLineObservation>>()
+        for (obs in sortedByTop) {
+            val matchingRow = rows.lastOrNull()?.let { lastRow ->
+                val ref = lastRow.first()
+                val minH = minOf(ref.height, obs.height).coerceAtLeast(1)
+                val overlap = minOf(ref.bottom, obs.bottom) - maxOf(ref.top, obs.top)
+                val centerDiff = kotlin.math.abs(ref.centerY - obs.centerY)
+                if (overlap >= minH * 0.42f || centerDiff <= minH * 0.48f) lastRow else null
+            }
+            if (matchingRow != null) {
+                matchingRow.add(obs)
+            } else {
+                rows.add(mutableListOf(obs))
+            }
+        }
+
+        val result = mutableListOf<OcrLineObservation>()
+        val pureCurrencyTokenRegex = Regex("""(?i)^(?:₹|\?|rs\.?|inr|\$|€|£)$""")
+        val pureAmountTokenRegex = Regex("""^$NUMBER_BODY$""")
+
+        for (row in rows) {
+            row.sortBy { it.left }
+            val mergedRow = mutableListOf<OcrLineObservation>()
+            var i = 0
+            while (i < row.size) {
+                val curr = row[i]
+                if (i + 1 < row.size) {
+                    val next = row[i + 1]
+                    val currTrim = curr.text.trim()
+                    val nextTrim = next.text.trim()
+                    val gap = next.left - curr.right
+                    val maxH = maxOf(curr.height, next.height)
+
+                    // Merge adjacent currency glyph block ("₹") + number block ("57") on the same visual row
+                    if (pureCurrencyTokenRegex.matches(currTrim) &&
+                        pureAmountTokenRegex.matches(nextTrim) &&
+                        gap in (-maxH / 2)..(maxH * 2)
+                    ) {
+                        val combinedCurrency = if (currTrim == "?") "₹" else currTrim
+                        mergedRow.add(
+                            OcrLineObservation(
+                                text = "$combinedCurrency$nextTrim",
+                                left = minOf(curr.left, next.left),
+                                top = minOf(curr.top, next.top),
+                                right = maxOf(curr.right, next.right),
+                                bottom = maxOf(curr.bottom, next.bottom),
+                                confidence = minOf(curr.confidence, next.confidence),
+                                imageWidth = maxOf(curr.imageWidth, next.imageWidth),
+                                imageHeight = maxOf(curr.imageHeight, next.imageHeight),
+                                symbols = curr.symbols + next.symbols
+                            )
+                        )
+                        i += 2
+                        continue
+                    }
+                }
+                mergedRow.add(curr)
+                i++
+            }
+
+            if (mergedRow.size == 1) {
+                result.add(mergedRow.first())
+            } else {
+                // Keep individual spatial blocks intact for font-height & symbol inspection,
+                // while also emitting a space-separated row summary if left label + right value exist
+                val combinedText = mergedRow.joinToString(" ") { it.text.trim() }
+                val hasNumber = mergedRow.any { it.text.any(Char::isDigit) }
+                val hasLabel = mergedRow.any { it.text.any(Char::isLetter) }
+                if (hasNumber && hasLabel) {
+                    result.add(
+                        OcrLineObservation(
+                            text = combinedText,
+                            left = mergedRow.minOf { it.left },
+                            top = mergedRow.minOf { it.top },
+                            right = mergedRow.maxOf { it.right },
+                            bottom = mergedRow.maxOf { it.bottom },
+                            confidence = mergedRow.map { it.confidence }.average().toFloat(),
+                            imageWidth = mergedRow.maxOf { it.imageWidth },
+                            imageHeight = mergedRow.maxOf { it.imageHeight },
+                            symbols = mergedRow.flatMap { it.symbols }
+                        )
+                    )
+                }
+                for (item in mergedRow) {
+                    // Add individual right-side numeric block separately so its own hero font height is preserved
+                    if (mergedRow.size > 1 && item.text.any(Char::isDigit) && !item.text.any(Char::isLetter)) {
+                        result.add(item)
+                    } else if (!hasNumber || !hasLabel) {
+                        result.add(item)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Parses PhonePe, Google Pay, and UPI shared text or OCR receipts.
+     * Extracts exact amount (₹/INR), merchant/payee, date, time, reference/UTR/Txn ID, type, and sets payment method to UPI / QR.
+     */
+    fun parsePhonePeOrGooglePay(text: String, source: ExtractionSource, timestampMillis: Long? = null): ExtractedTransaction? {
+        return parsePhonePeOrGooglePayInternal(text, source, timestampMillis, observations = null)
+    }
+
+    private fun parsePhonePeOrGooglePayInternal(
+        text: String,
+        source: ExtractionSource,
+        timestampMillis: Long? = null,
+        observations: List<OcrLineObservation>? = null
+    ): ExtractedTransaction? {
+        val normalized = normalizeFinancialText(text)
 
         if (normalized.contains("upi://pay", ignoreCase = true)) {
             val upiUriResult = parseUpiUri(normalized, source)
@@ -210,6 +508,9 @@ object FinancialTextParser {
                 lower.contains("google pay") ||
                 lower.contains("gpay") ||
                 lower.contains("paytm") ||
+                lower.contains("bhim") ||
+                lower.contains("cred") ||
+                lower.contains("amazon pay") ||
                 lower.contains("upi") ||
                 lower.contains("utr") ||
                 lower.contains("paid to") ||
@@ -219,11 +520,10 @@ object FinancialTextParser {
                 lower.contains("debited from") ||
                 lower.contains("transaction successful") ||
                 lower.contains("payment successful") ||
-                lower.contains("successful") ||
+                lower.contains("paid successfully") ||
                 lower.contains("transaction id") ||
                 lower.contains("txn id") ||
                 lower.contains("money sent") ||
-                lower.contains("completed") ||
                 lower.contains("₹") ||
                 lower.contains("inr") ||
                 lower.contains("rs.") ||
@@ -233,10 +533,14 @@ object FinancialTextParser {
 
         val lines = normalized.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
 
-        val amount = extractUpiReceiptAmount(lines) ?: extractAmount(normalized) ?: return null
+        val amount = selectBestAmountCandidate(lines, observations)?.amount
+            ?: extractUpiReceiptAmount(lines)
+            ?: extractAmount(normalized)
+            ?: return null
         if (amount <= 0.0) return null
 
-        val isCredit = lower.contains("received") || lower.contains("refund") || lower.contains("cashback") || lower.contains("credited")
+        val isCredit = lower.contains("received") || lower.contains("refund") || lower.contains("credited") ||
+                (lower.contains("cashback") && !lower.contains("win") && !lower.contains("up to"))
         val type = if (isCredit) TransactionType.CREDIT else TransactionType.DEBIT
 
         // 1. Extract merchant / payee
@@ -268,36 +572,42 @@ object FinancialTextParser {
                         lineLower == "transfer to" || lineLower == "to" ||
                         lineLower == "paid to:" || lineLower == "payment to:" ||
                         lineLower == "transfer to:" || lineLower == "to:" ||
-                        lineLower == "sent to" || lineLower == "sent to:"
+                        lineLower == "sent to" || lineLower == "sent to:" ||
+                        lineLower == "received from" || lineLower == "received from:"
 
                 if (isHeader && i + 1 < lines.size) {
-                    val candidate = lines[i + 1].replace(Regex("""[^A-Za-z0-9\s&.-]"""), "").trim()
-                    if (candidate.length in 2..45 &&
-                        !candidate.contains("successful", ignoreCase = true) &&
-                        !candidate.contains("transaction", ignoreCase = true) &&
-                        !candidate.matches(Regex("""^[0-9,.]+$"""))
-                    ) {
+                    val rawCandidate = stripTrailingAmountFromMerchantLine(lines[i + 1])
+                    val candidate = rawCandidate.replace(Regex("""[^A-Za-z0-9\s&.-]"""), "").trim()
+                    if (isPlausibleMerchantCandidate(candidate, rawCandidate)) {
                         merchant = candidate
                         break
                     }
                 }
 
                 if ((lineLower.startsWith("paid to") || lineLower.startsWith("payment to") || lineLower.startsWith("transfer to") || lineLower.startsWith("to:") || lineLower.startsWith("to ")) && lines[i].length > 3) {
-                    val candidate = if (lineLower.startsWith("to:")) lines[i].substringAfter("to:").trim()
+                    val afterLabel = if (lineLower.startsWith("to:")) lines[i].substringAfter("to:").trim()
                     else if (lineLower.startsWith("to ")) lines[i].substringAfter("to ").trim()
                     else lines[i].substringAfter("to", "").replace(":", "").trim()
+                    val candidate = stripTrailingAmountFromMerchantLine(afterLabel)
 
-                    if (candidate.length in 2..45 && !candidate.matches(Regex("""^[0-9,.]+$"""))) {
+                    if (isPlausibleMerchantCandidate(candidate, afterLabel)) {
                         merchant = candidate
                         break
                     }
                 }
 
                 if (lineLower.contains("banking name") || lineLower.contains("merchant name") || lineLower.contains("payee name")) {
-                    val candidate = lines[i].substringAfter(":", "").trim()
-                    if (candidate.length in 2..45) {
+                    val rawCandidate = lines[i].substringAfter(":", "").trim()
+                    val candidate = stripTrailingAmountFromMerchantLine(rawCandidate)
+                    if (isPlausibleMerchantCandidate(candidate, rawCandidate)) {
                         merchant = candidate
                         break
+                    } else if (candidate.isBlank() && i + 1 < lines.size) {
+                        val nextRaw = stripTrailingAmountFromMerchantLine(lines[i + 1])
+                        if (isPlausibleMerchantCandidate(nextRaw, lines[i + 1])) {
+                            merchant = nextRaw
+                            break
+                        }
                     }
                 }
             }
@@ -305,19 +615,10 @@ object FinancialTextParser {
 
         // Check top lines of receipt for merchant name
         if (merchant.isNullOrBlank()) {
-            for (line in lines.take(4)) {
-                val clean = line.replace(Regex("""[^A-Za-z0-9\s&.-]"""), "").trim()
-                val l = clean.lowercase(Locale.ROOT)
-                if (clean.length in 3..40 &&
-                    !l.contains("successful") &&
-                    !l.contains("completed") &&
-                    !l.contains("transaction") &&
-                    !l.contains("phonepe") &&
-                    !l.contains("gpay") &&
-                    !l.contains("google") &&
-                    !l.contains("payment") &&
-                    !clean.matches(Regex("""^[0-9,.]+$"""))
-                ) {
+            for (line in lines.take(8)) {
+                val rawWithoutAmount = stripTrailingAmountFromMerchantLine(line)
+                val clean = rawWithoutAmount.replace(Regex("""[^A-Za-z0-9\s&.-]"""), "").trim()
+                if (isPlausibleMerchantCandidate(clean, line)) {
                     merchant = clean
                     break
                 }
@@ -325,7 +626,12 @@ object FinancialTextParser {
         }
 
         if (merchant.isNullOrBlank()) {
-            merchant = extractMerchant(normalized) ?: if (lower.contains("phonepe")) "PhonePe Payee" else "UPI Merchant"
+            merchant = extractMerchant(normalized) ?: when {
+                lower.contains("phonepe") -> "PhonePe Payee"
+                lower.contains("paytm") -> "Paytm Payee"
+                lower.contains("google pay") || lower.contains("gpay") -> "Google Pay Payee"
+                else -> "UPI Merchant"
+            }
         }
 
         merchant = sanitizeMerchantName(merchant)
@@ -338,7 +644,7 @@ object FinancialTextParser {
                 val l = lines[i].lowercase(Locale.ROOT)
                 if (l.contains("debited from") || l.contains("from")) {
                     for (j in i..minOf(i + 3, lines.size - 1)) {
-                        val numMatcher = Pattern.compile("""[xX*•]*([0-9]{3,4})""").matcher(lines[j])
+                        val numMatcher = Pattern.compile("""[xX*•]+([0-9]{3,4})""").matcher(lines[j])
                         if (numMatcher.find()) {
                             account = "A/c ending ${numMatcher.group(1)}"
                             break
@@ -361,7 +667,7 @@ object FinancialTextParser {
         if (refId.isNullOrBlank()) {
             for (i in lines.indices) {
                 val l = lines[i].lowercase(Locale.ROOT)
-                if ((l == "transaction id" || l == "txn id" || l == "utr" || l == "upi transaction id" || l == "google transaction id" || l == "utr no") && i + 1 < lines.size) {
+                if ((l == "transaction id" || l == "txn id" || l == "utr" || l == "upi transaction id" || l == "google transaction id" || l == "utr no" || l == "upi ref no" || l == "order id") && i + 1 < lines.size) {
                     val candidate = lines[i + 1].trim()
                     if (candidate.matches(Regex("""^[A-Za-z0-9_-]{8,35}$""")) &&
                         !candidate.equals("successful", ignoreCase = true) &&
@@ -379,10 +685,17 @@ object FinancialTextParser {
         val appLabel = when {
             lower.contains("phonepe") -> "PhonePe"
             lower.contains("google pay") || lower.contains("gpay") -> "Google Pay"
+            lower.contains("paytm") -> "Paytm"
+            lower.contains("bhim") -> "BHIM"
+            lower.contains("cred") -> "CRED"
+            lower.contains("amazon pay") -> "Amazon Pay"
             else -> "UPI"
         }
 
         val noteText = if (!refId.isNullOrBlank()) "$appLabel Ref: $refId" else "$appLabel Transaction"
+
+        val validTs = timestampMillis?.takeIf { it > 0L }
+        val timestamp = extractTime(normalized) ?: validTs?.let { formatTime(it) } ?: getCurrentTimeFormatted()
 
         val tx = ExtractedTransaction(
             date = date,
@@ -395,21 +708,40 @@ object FinancialTextParser {
             paymentMethod = "UPI / QR",
             source = source,
             rawText = normalized.take(300),
-            accountOrCard = if (!refId.isNullOrBlank()) "UTR: $refId" else account
+            accountOrCard = if (!refId.isNullOrBlank()) "UTR: $refId" else account,
+            timestamp = timestamp
         )
 
         validateAndCheckDuplicate(tx)
         return tx
     }
 
+    private fun stripTrailingAmountFromMerchantLine(line: String): String {
+        return line.replace(amountRegex.toRegex(), "")
+            .replace(Regex("""[₹$€£]"""), "")
+            .trim()
+    }
+
+    private fun isPlausibleMerchantCandidate(candidate: String, rawLine: String): Boolean {
+        if (candidate.length !in 2..45) return false
+        if (rawLine.contains("@")) return false // Skip UPI VPAs like tea@okaxis
+        if (rawLine.trim().matches(Regex("""^(?:\+?91[\s-]?)?[0-9\s-]{8,15}$"""))) return false
+        val l = candidate.lowercase(Locale.ROOT)
+        if (candidate.matches(Regex("""^[0-9,.]+$"""))) return false
+        val excludedTerms = listOf(
+            "successful", "completed", "transaction", "phonepe", "gpay", "google pay", "google",
+            "paytm", "bhim", "cred", "amazon pay", "payment", "paid successfully", "transfer details",
+            "powered by", "check balance", "view history", "split", "debited from", "credited to",
+            "banking name", "upi id", "utr", "order id", "ref no", "receipt", "invoice"
+        )
+        return excludedTerms.none { l.contains(it) }
+    }
+
     /**
      * Parses bulk raw text from PDF statements, OCR-scanned receipts, or shared text into candidate transactions.
      */
     fun extractTransactionsFromText(text: String, source: ExtractionSource): List<ExtractedTransaction> {
-        val normalized = text
-            .replace('\u00A0', ' ')
-            .replace('\u202F', ' ')
-            .replace('\u2007', ' ')
+        val normalized = normalizeFinancialText(text)
 
         // First check if this is a single PhonePe / Google Pay / UPI receipt or shared text
         val upiSingle = parsePhonePeOrGooglePay(normalized, source)
@@ -434,6 +766,7 @@ object FinancialTextParser {
             if (amount <= 0.0) continue
 
             val date = extractDate(line) ?: getTodayFormatted()
+            val timestamp = extractTime(line) ?: getCurrentTimeFormatted()
             val isCredit = lower.contains("cr") || creditKeywords.any { lower.contains(it) } || line.contains("+")
             val type = if (isCredit) TransactionType.CREDIT else TransactionType.DEBIT
             val merchant = sanitizeMerchantName(extractMerchant(line) ?: cleanLineDescription(line))
@@ -450,7 +783,8 @@ object FinancialTextParser {
                 subcategory = subcategory,
                 paymentMethod = paymentMethod,
                 source = source,
-                rawText = line
+                rawText = line,
+                timestamp = timestamp
             )
 
             validateAndCheckDuplicate(tx)
@@ -462,6 +796,7 @@ object FinancialTextParser {
             val amount = extractReceiptTotal(normalized) ?: extractAmount(normalized)
             if (amount != null && amount > 0.0) {
                 val date = extractDate(normalized) ?: getTodayFormatted()
+                val timestamp = extractTime(normalized) ?: getCurrentTimeFormatted()
                 val merchant = sanitizeMerchantName(extractReceiptMerchant(normalized) ?: extractMerchant(normalized) ?: "Receipt Vendor")
                 val (category, subcategory) = categorize(merchant, normalized)
                 val paymentMethod = detectPaymentMethod(normalized)
@@ -476,7 +811,8 @@ object FinancialTextParser {
                     subcategory = subcategory,
                     paymentMethod = paymentMethod,
                     source = source,
-                    rawText = normalized.take(200)
+                    rawText = normalized.take(200),
+                    timestamp = timestamp
                 )
                 validateAndCheckDuplicate(singleTx)
                 results.add(singleTx)
@@ -486,134 +822,481 @@ object FinancialTextParser {
         return results
     }
 
+    private data class ScoredAmountCandidate(
+        val amount: Double,
+        val rawNumberToken: String,
+        val score: Int,
+        val lineIndex: Int,
+        val hasCurrencySymbol: Boolean,
+        val isExplicitLabel: Boolean,
+        val isNegativeContext: Boolean,
+        val hasDecimal: Boolean,
+        val observation: OcrLineObservation? = null
+    )
+
+    private val balanceContextPattern = Regex(
+        """(?i)\b(?:avl\.?\s*bal(?:ance)?|available\s+bal(?:ance)?|closing\s+bal(?:ance)?|opening\s+bal(?:ance)?|wallet\s+bal(?:ance)?|current\s+bal(?:ance)?|updated\s+bal(?:ance)?|total\s+bal(?:ance)?|a/c\s+bal(?:ance)?|bal\s*:)\b"""
+    )
+
+    private val promoContextPattern = Regex(
+        """(?i)\b(?:win|won|earn|earned|get|grab|claim|cashback|reward|rewards|scratch\s*card|refer|bonus|offer|offers|loan|pre-?approved|up\s*to|save|off|discount|voucher|coupon|flat)\b"""
+    )
+
+    private val secondaryFeeContextPattern = Regex(
+        """(?i)\b(?:convenience\s+fee|platform\s+fee|processing\s+fee|delivery\s+fee|packaging|gst|cgst|sgst|igst|tax|tip|surcharge|split\s+with)\b"""
+    )
+
+    private val explicitAmountLabelPattern = Regex(
+        """(?i)\b(?:amount\s*paid|paid\s*amount|total\s*paid|transaction\s*amount|txn\s*amount|debited\s*amount|credited\s*amount|net\s*paid|net\s*payable|grand\s*total|bill\s*amount|transfer\s*amount|amount|amt)\b"""
+    )
+
+    private val paymentActionContextPattern = Regex(
+        """(?i)\b(?:paid\s+to|paid\s+successfully|payment\s+successful|transaction\s+successful|you\s+paid|paid|sent\s+to|you\s+sent|sent|completed|debited|credited|received|payment\s+of|transfer\s+of)\b"""
+    )
+
+    private val upiIdOrPhoneLinePattern = Regex(
+        """(?i)\b(?:upi\s*id|vpa|mobile|mob|ph|phone|contact)\b|@[a-z]{2,}"""
+    )
+
     /**
      * Specifically extracts the transaction amount from UPI screenshots/receipts.
-     * Partitions the receipt into the payment detail block (top) vs the bank/card/debit block (bottom).
-     * Prevents masked account numbers (e.g. "•••• 601" or "XXXX1234"), reference numbers,
-     * and status bar clocks (e.g. "6:01") from being misidentified as the amount.
+     * Uses currency symbol prioritization, negative-context filtering (balances, cashback promos,
+     * transaction IDs, dates, masked accounts), spatial font-height scoring, symbol-geometry checks,
+     * and cross-validation against extra-digit OCR errors (e.g. ₹57 misread as ₹857).
      */
     fun extractUpiReceiptAmount(lines: List<String>): Double? {
-        // Step 1: Detect where the account / debited from section begins.
-        // In receipts, the payment amount is ALWAYS displayed in the top/middle section (near Paid to / Successful).
-        // Account numbers and bank cards are ALWAYS located at or after "Debited from", "From", "A/c", etc.
-        // Only split if more than 1 line so single-line shares are not pruned
-        var accountSectionIndex = lines.size
+        return selectBestAmountCandidate(lines, observations = null)?.amount
+    }
+
+    private fun selectBestAmountCandidate(
+        lines: List<String>,
+        observations: List<OcrLineObservation>?
+    ): ScoredAmountCandidate? {
+        if (lines.isEmpty()) return null
+
+        val validHeights = observations
+            ?.map { it.height }
+            ?.filter { it >= 8 }
+            ?.sorted()
+        val medianHeight = if (!validHeights.isNullOrEmpty()) {
+            validHeights[validHeights.size / 2].toFloat()
+        } else {
+            0f
+        }
+
+        // Identify where the bottom metadata / account / ID section begins
+        var metadataStartIndex = lines.size
         if (lines.size > 1) {
             for (i in lines.indices) {
                 val l = lines[i].lowercase(Locale.ROOT)
-                val isAccountHeader = l.contains("debited from") || l.contains("credited to") ||
+                val isMetadataHeader = l.contains("debited from") || l.contains("credited to") ||
+                        l.contains("transfer details") || l.contains("payment details") ||
                         l.contains("paid using") || l.contains("payment method") ||
-                        l.startsWith("from:") || l.startsWith("from ") || l.contains("to account") ||
-                        l.contains("ending in") || l.contains("••••") || l.contains("****") ||
-                        l.contains("xxxx")
-                if (isAccountHeader) {
-                    accountSectionIndex = i
+                        l.startsWith("from:") || l.startsWith("from ") ||
+                        l == "transaction id" || l == "upi transaction id" ||
+                        l == "google transaction id" || l.startsWith("utr") ||
+                        l.contains("••••") || l.contains("****") || l.contains("xxxx")
+                if (isMetadataHeader) {
+                    metadataStartIndex = i
                     break
                 }
             }
         }
 
-        val candidateLines = if (accountSectionIndex > 0) lines.subList(0, accountSectionIndex) else lines
+        val candidates = mutableListOf<ScoredAmountCandidate>()
 
-        // Step 2: Look for an explicit currency amount (e.g. ₹35, Rs 35, INR 35) in candidate lines
-        for (line in candidateLines) {
-            val cleanUrlLine = line.replace(Regex("""https?://\S+"""), "")
-            // Skip times (e.g. "6:01 PM", "10:30")
-            if (cleanUrlLine.contains(":") && (cleanUrlLine.contains("am", ignoreCase = true) || cleanUrlLine.contains("pm", ignoreCase = true) || cleanUrlLine.matches(Regex(""".*\b\d{1,2}:\d{2}\b.*""")))) {
-                continue
+        for (i in lines.indices) {
+            val rawLine = lines[i]
+            val obs = observations?.getOrNull(i)
+            val prevLine = if (i > 0) lines[i - 1] else ""
+            val nextLine = if (i + 1 < lines.size) lines[i + 1] else ""
+
+            val sanitizedLine = rawLine
+                .replace(Regex("""https?://\S+"""), " ")
+                .replace(Regex("""[A-Za-z0-9._-]+@[A-Za-z0-9.-]+"""), " ")
+
+            // Skip pure date+time lines or status-bar rate/battery lines
+            val lowerLine = sanitizedLine.lowercase(Locale.ROOT)
+            if (lowerLine.contains("kb/s") || lowerLine.contains("mb/s")) continue
+
+            val heightRatio = if (obs != null && medianHeight > 0f) {
+                obs.height.toFloat() / medianHeight
+            } else {
+                1f
             }
-            val matcher = amountRegex.matcher(cleanUrlLine)
-            if (matcher.find()) {
-                val str1 = matcher.group(1)
-                val str2 = matcher.group(2)
-                val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
-                val parsed = raw?.toDoubleOrNull()
-                if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) {
-                    val matchStart = matcher.start()
-                    val prefix = cleanUrlLine.substring(maxOf(0, matchStart - 15), matchStart).lowercase(Locale.ROOT)
-                    val isRef = prefix.contains("ref") || prefix.contains("utr") || prefix.contains("id") || prefix.contains("txn")
-                    if (!isRef) {
-                        return parsed
-                    }
+            val topRatio = if (obs != null && obs.imageHeight > 0) {
+                obs.top.toFloat() / obs.imageHeight.toFloat()
+            } else {
+                0.5f
+            }
+
+            val matchedRanges = mutableListOf<IntRange>()
+
+            // Pass A: Currency-symbol anchored matches (₹, Rs, INR, $, €, £, /-)
+            val currencyMatcher = amountRegex.matcher(sanitizedLine)
+            while (currencyMatcher.find()) {
+                val rawToken = (currencyMatcher.group(1) ?: currencyMatcher.group(2))
+                    ?.replace(",", "")
+                    ?.replace("/-", "")
+                    ?.trim() ?: continue
+                val start = currencyMatcher.start()
+                val end = currencyMatcher.end()
+                matchedRanges.add(start until end)
+
+                val candidate = buildScoredCandidate(
+                    rawToken = rawToken,
+                    fullMatchText = currencyMatcher.group(0) ?: rawToken,
+                    matchStart = start,
+                    matchEnd = end,
+                    line = sanitizedLine,
+                    prevLine = prevLine,
+                    nextLine = nextLine,
+                    lineIndex = i,
+                    metadataStartIndex = metadataStartIndex,
+                    hasCurrencySymbol = true,
+                    heightRatio = heightRatio,
+                    topRatio = topRatio,
+                    observation = obs
+                )
+                if (candidate != null) candidates.add(candidate)
+            }
+
+            // Pass B: Bare numbers (no currency symbol)
+            val bareMatcher = Pattern.compile("""\b($NUMBER_BODY)\b""").matcher(sanitizedLine)
+            while (bareMatcher.find()) {
+                val start = bareMatcher.start()
+                val end = bareMatcher.end()
+                if (matchedRanges.any { start < it.last + 1 && end > it.first }) continue
+
+                val rawToken = bareMatcher.group(1)?.replace(",", "")?.trim() ?: continue
+                // Skip if immediately part of time (10:45), date (12/01/2026), percentage (98%)
+                val charBefore = if (start > 0) sanitizedLine[start - 1] else ' '
+                val charAfter = if (end < sanitizedLine.length) sanitizedLine[end] else ' '
+                if (charBefore == ':' || charAfter == ':' || charAfter == '%' || charBefore == '/' || charAfter == '/') {
+                    continue
+                }
+                if ((charBefore == '-' || charAfter == '-') &&
+                    Regex("""\d{1,2}-\d{1,2}-\d{2,4}|\d{1,2}-[A-Za-z]{3}""").containsMatchIn(sanitizedLine)
+                ) {
+                    continue
+                }
+
+                val candidate = buildScoredCandidate(
+                    rawToken = rawToken,
+                    fullMatchText = rawToken,
+                    matchStart = start,
+                    matchEnd = end,
+                    line = sanitizedLine,
+                    prevLine = prevLine,
+                    nextLine = nextLine,
+                    lineIndex = i,
+                    metadataStartIndex = metadataStartIndex,
+                    hasCurrencySymbol = false,
+                    heightRatio = heightRatio,
+                    topRatio = topRatio,
+                    observation = obs
+                )
+                if (candidate != null) candidates.add(candidate)
+            }
+        }
+
+        if (candidates.isEmpty()) return null
+
+        // Corroboration bonus: exact same amount appearing in multiple non-negative lines
+        val positiveCounts = candidates
+            .filter { !it.isNegativeContext }
+            .groupingBy { kotlin.math.round(it.amount * 100.0).toLong() }
+            .eachCount()
+
+        val boosted = candidates.map { c ->
+            val key = kotlin.math.round(c.amount * 100.0).toLong()
+            val count = positiveCounts[key] ?: 1
+            val corrBonus = if (!c.isNegativeContext && count > 1) {
+                minOf(90, (count - 1) * 45)
+            } else {
+                0
+            }
+            c.copy(score = c.score + corrBonus)
+        }
+
+        // Prefer non-negative candidates if any exist
+        val pool = boosted.filter { !it.isNegativeContext }.ifEmpty { boosted }
+        val best = pool.maxWithOrNull(
+            compareBy<ScoredAmountCandidate> { it.score }
+                .thenBy { if (it.hasCurrencySymbol) 1 else 0 }
+                .thenBy { if (it.hasDecimal) 1 else 0 }
+        ) ?: return null
+
+        // Cross-check against extra leading-digit OCR corruption (e.g. "₹857" vs clean "₹57" elsewhere)
+        val bestInt = best.amount.toLong()
+        val bestIntStr = bestInt.toString()
+        if (bestInt >= 100L && bestIntStr.length >= 3) {
+            val suffixStr = bestIntStr.substring(1)
+            val suffixDouble = suffixStr.toDoubleOrNull()
+            if (suffixDouble != null && suffixDouble > 0.0) {
+                val matchingClean = pool.firstOrNull { alt ->
+                    val altInt = alt.amount.toLong()
+                    val bestFrac = kotlin.math.round((best.amount - bestInt) * 100.0).toLong()
+                    val altFrac = kotlin.math.round((alt.amount - altInt) * 100.0).toLong()
+                    altInt.toString() == suffixStr &&
+                        bestFrac == altFrac &&
+                        !alt.isNegativeContext &&
+                        (alt.hasCurrencySymbol || alt.isExplicitLabel || alt.hasDecimal || (positiveCounts[kotlin.math.round(alt.amount * 100.0).toLong()] ?: 0) >= 2) &&
+                        (!best.hasDecimal || alt.hasDecimal)
+                }
+                if (matchingClean != null) {
+                    return matchingClean
                 }
             }
         }
 
-        // Step 3: Look for standalone amount line in candidate lines (e.g. "67", "35" or "35.00" on its own line)
-        for (i in candidateLines.indices) {
-            val line = candidateLines[i].trim()
-            val l = line.lowercase(Locale.ROOT)
+        return best
+    }
 
-            // Exclude status bar, times, battery, dates, IDs
-            if (line.contains(":") || line.contains("%") || l.contains("pm") || l.contains("am")) continue
-            if (l.contains("ref") || l.contains("utr") || l.contains("id") || l.contains("txn") || l.contains("oct") || l.contains("nov")) continue
-            if (line.contains("••••") || line.contains("****") || line.contains("xxxx", ignoreCase = true)) continue
+    private fun buildScoredCandidate(
+        rawToken: String,
+        fullMatchText: String,
+        matchStart: Int,
+        matchEnd: Int,
+        line: String,
+        prevLine: String,
+        nextLine: String,
+        lineIndex: Int,
+        metadataStartIndex: Int,
+        hasCurrencySymbol: Boolean,
+        heightRatio: Float,
+        topRatio: Float,
+        observation: OcrLineObservation?
+    ): ScoredAmountCandidate? {
+        val integerPart = rawToken.substringBefore(".")
+        // Reject 8+ digit integer numbers (UTRs, Txn IDs, Order IDs, Phone numbers, YYYYMMDD)
+        if (!rawToken.contains(".") && integerPart.length >= 8) return null
+        // Without explicit currency symbol, reject 7+ digit bare numbers or 6-digit pincode/ID-like tokens
+        if (!hasCurrencySymbol && integerPart.length >= 7) return null
 
-            val clean = line.replace("₹", "").replace("Rs.", "").replace("Rs", "").replace("INR", "").trim()
-            if (clean.matches(Regex("""^[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?$""")) || clean.matches(Regex("""^[0-9]+(?:\.[0-9]{1,2})?$"""))) {
-                val parsed = clean.replace(",", "").toDoubleOrNull()
-                val isYear = parsed != null && parsed >= 2020.0 && parsed <= 2035.0
+        val parsedRaw = rawToken.toDoubleOrNull() ?: return null
+        if (parsedRaw <= 0.0 || parsedRaw >= 100_000_000.0) return null
 
-                if (parsed != null && parsed > 0.0 && !isYear && clean.length in 1..8) {
-                    return parsed
+        val immediatePrefix = line.substring(maxOf(0, matchStart - 16), matchStart)
+        val suffixWindow = line.substring(matchEnd, minOf(line.length, matchEnd + 24))
+        val localClause = extractClauseContainingMatch(line, matchStart, matchEnd)
+
+        // Reject if immediately prefixed/suffixed by ref / UTR / account / card / masked digits
+        if (accountOrRefPrefixPattern.containsMatchIn(immediatePrefix)) return null
+        if (!hasCurrencySymbol && (
+                Regex("""(?i)(?:\b(?:ref|utr|id|txn|order|rrn|imps|ifsc|a/c|acct|account|card|ending|pin|pincode)\b|••••|\*{2,}|xxxx|\.\.\.)\s*[:=\-#]*\s*$""").containsMatchIn(immediatePrefix) ||
+                Regex("""(?i)^\s*(?:new\s+messages?|messages?|unread|notifications?|items?|days?|hrs?|hours?|mins?|minutes?|secs?|seconds?|kb|mb|gb)\b""").containsMatchIn(suffixWindow)
+            )
+        ) {
+            return null
+        }
+
+        val isStandaloneNumericLine = line.replace(Regex("""[₹$€£,\s.]|rs\.?|inr|/-"""), "") == integerPart + rawToken.substringAfter(".", "")
+        val prevLower = prevLine.lowercase(Locale.ROOT)
+
+        // Check if previous line is an ID / Account header for a bare number
+        if (!hasCurrencySymbol && isStandaloneNumericLine) {
+            val prevIsIdOrAccount = prevLower.contains("transaction id") || prevLower.contains("txn id") ||
+                    prevLower.contains("utr") || prevLower.contains("ref") || prevLower.contains("order id") ||
+                    prevLower.contains("debited from") || prevLower.contains("credited to") ||
+                    prevLower.contains("ending") || prevLower.contains("a/c") || prevLower.contains("account") ||
+                    prevLower.contains("upi id")
+            if (prevIsIdOrAccount) return null
+        }
+
+        // Skip phone numbers or years without explicit currency
+        if (!hasCurrencySymbol) {
+            if (parsedRaw in 2020.0..2035.0 && !rawToken.contains(".")) {
+                if (dateRegex.matcher(line).find() || isStandaloneNumericLine || prevLower.contains("date")) {
+                    return null
                 }
+            }
+            if (upiIdOrPhoneLinePattern.containsMatchIn(localClause) && integerPart.length >= 5) {
+                return null
+            }
+            if (Regex("""(?i)\b(?:am|pm|hrs|ist)\b""").containsMatchIn(suffixWindow) && integerPart.length <= 4) {
+                return null
             }
         }
 
-        return null
+        // Validate symbol-level geometry/confidence to catch phantom leading digits (e.g. ₹57 -> ₹857)
+        val sanitizedAmount = sanitizeLeadingDigitWithOcrSymbols(
+            rawToken = rawToken,
+            parsedAmount = parsedRaw,
+            observation = observation
+        )
+
+        var score = 0
+        var isNegativeContext = false
+
+        // 1. Currency symbol priority (₹/Rs/INR prioritized first)
+        if (hasCurrencySymbol) {
+            val isRupee = fullMatchText.contains("₹") ||
+                    fullMatchText.contains("rs", ignoreCase = true) ||
+                    fullMatchText.contains("inr", ignoreCase = true) ||
+                    fullMatchText.contains("/-")
+            score += if (isRupee) 135 else 120
+        }
+
+        // 2. Font size / visual prominence from ML Kit boundingBox
+        if (observation != null && heightRatio > 0f) {
+            score += when {
+                heightRatio >= 2.2f -> 145
+                heightRatio >= 1.6f -> 105
+                heightRatio >= 1.25f -> 55
+                heightRatio < 0.8f -> -30
+                else -> 0
+            }
+        }
+
+        // 3. Negative monetary contexts (clause-scoped first, then prev/next line if standalone)
+        val contextForNegative = if (isStandaloneNumericLine) "$localClause $prevLine" else localClause
+        when {
+            balanceContextPattern.containsMatchIn(contextForNegative) -> {
+                score -= 240
+                isNegativeContext = true
+            }
+            promoContextPattern.containsMatchIn(contextForNegative) -> {
+                score -= 200
+                isNegativeContext = true
+            }
+            secondaryFeeContextPattern.containsMatchIn(contextForNegative) -> {
+                score -= 95
+                isNegativeContext = true
+            }
+        }
+
+        // 4. Positive semantic context
+        val contextForPositive = if (isStandaloneNumericLine) "$localClause $prevLine $nextLine" else localClause
+        val isExplicitLabel = explicitAmountLabelPattern.containsMatchIn(contextForPositive)
+        if (isExplicitLabel) score += 95
+        if (paymentActionContextPattern.containsMatchIn(contextForPositive)) score += 75
+        if (isStandaloneNumericLine) score += 45
+
+        // 5. Formatting & positional signals
+        val hasDecimal = rawToken.contains(".")
+        if (hasDecimal) score += 20
+        if (fullMatchText.contains(",")) score += 20
+
+        if (lineIndex < metadataStartIndex) {
+            score += 35
+        } else if (!isExplicitLabel) {
+            score -= 55
+        }
+
+        if (topRatio < 0.05f && !hasCurrencySymbol) {
+            score -= 200
+            isNegativeContext = true
+        }
+
+        return ScoredAmountCandidate(
+            amount = sanitizedAmount,
+            rawNumberToken = rawToken,
+            score = score,
+            lineIndex = lineIndex,
+            hasCurrencySymbol = hasCurrencySymbol,
+            isExplicitLabel = isExplicitLabel,
+            isNegativeContext = isNegativeContext,
+            hasDecimal = hasDecimal,
+            observation = observation
+        )
+    }
+
+    private fun extractClauseContainingMatch(line: String, matchStart: Int, matchEnd: Int): String {
+        val separators = charArrayOf('.', ';', '|', '\n')
+        var clauseStart = 0
+        for (idx in (matchStart - 1) downTo 0) {
+            if (line[idx] in separators && !(line[idx] == '.' && idx > 0 && line[idx - 1].isDigit())) {
+                clauseStart = idx + 1
+                break
+            }
+        }
+        var clauseEnd = line.length
+        for (idx in matchEnd until line.length) {
+            if (line[idx] in separators && !(line[idx] == '.' && idx + 1 < line.length && line[idx + 1].isDigit())) {
+                clauseEnd = idx
+                break
+            }
+        }
+        return line.substring(clauseStart, clauseEnd)
+    }
+
+    /**
+     * Checks ML Kit Symbol-level confidence and bounding-box geometry on multi-digit amounts (>= 3 integer digits)
+     * to catch phantom leading digits caused by misreading the ₹ glyph or an adjacent icon (e.g. ₹57 -> ₹857).
+     * Never alters legitimate 3+ digit amounts whose digits have consistent height, spacing, and confidence.
+     */
+    internal fun sanitizeLeadingDigitWithOcrSymbols(
+        rawToken: String,
+        parsedAmount: Double,
+        observation: OcrLineObservation?
+    ): Double {
+        if (observation == null || observation.symbols.isEmpty()) return parsedAmount
+
+        val integerDigits = rawToken.substringBefore(".")
+        if (integerDigits.length < 3) return parsedAmount
+
+        // Find contiguous symbol sequence matching integerDigits
+        val digitSymbols = observation.symbols.filter { it.text.length == 1 && it.text[0].isDigit() }
+        if (digitSymbols.size < integerDigits.length) return parsedAmount
+
+        var matchedSymbols: List<OcrSymbolInfo>? = null
+        for (start in 0..(digitSymbols.size - integerDigits.length)) {
+            val slice = digitSymbols.subList(start, start + integerDigits.length)
+            if (slice.joinToString("") { it.text } == integerDigits) {
+                matchedSymbols = slice
+                break
+            }
+        }
+        if (matchedSymbols == null || matchedSymbols.size < 3) return parsedAmount
+
+        val lead = matchedSymbols[0]
+        val rest = matchedSymbols.drop(1)
+        val restAvgHeight = rest.map { (it.bottom - it.top).coerceAtLeast(1) }.average().toFloat()
+        val restAvgWidth = rest.map { (it.right - it.left).coerceAtLeast(1) }.average().toFloat()
+        val restAvgTop = rest.map { it.top }.average().toFloat()
+        val restAvgBottom = rest.map { it.bottom }.average().toFloat()
+        val restAvgConf = rest.map { it.confidence }.filter { it > 0f }.let {
+            if (it.isEmpty()) 1f else it.average().toFloat()
+        }
+
+        val leadHeight = (lead.bottom - lead.top).coerceAtLeast(1).toFloat()
+        val leadWidth = (lead.right - lead.left).coerceAtLeast(1).toFloat()
+        val gap01 = rest[0].left - lead.right
+        val maxRestGap = if (rest.size >= 2) {
+            (0 until rest.size - 1).maxOf { k -> rest[k + 1].left - rest[k].right }
+        } else {
+            0
+        }
+
+        val lowLeadConfidence = lead.confidence in 0.001f..0.72f && restAvgConf >= 0.85f
+        val abnormalGap = rest.size >= 2 &&
+                gap01 > maxOf(4, (restAvgWidth * 0.55f).toInt()) &&
+                maxRestGap <= (restAvgWidth * 0.30f).toInt()
+        val abnormalHeight = kotlin.math.abs(leadHeight - restAvgHeight) > restAvgHeight * 0.32f
+        val abnormalVerticalOffset = kotlin.math.abs(lead.top - restAvgTop) > restAvgHeight * 0.25f &&
+                kotlin.math.abs(lead.bottom - restAvgBottom) > restAvgHeight * 0.25f
+        val abnormalWidth = leadWidth > restAvgWidth * 1.65f || leadWidth < restAvgWidth * 0.45f
+
+        if (lowLeadConfidence || abnormalGap || abnormalHeight || abnormalVerticalOffset || abnormalWidth) {
+            val stripped = rawToken.drop(1).toDoubleOrNull()
+            if (stripped != null && stripped > 0.0) {
+                return stripped
+            }
+        }
+        return parsedAmount
     }
 
     private fun extractAmount(text: String): Double? {
-        val cleanText = text.replace(Regex("""https?://\S+"""), "")
+        val cleanText = normalizeFinancialText(text).replace(Regex("""https?://\S+"""), " ")
         val lines = cleanText.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
 
-        // Priority 1: Check lines explicitly labeled as Amount / Total / Paid (e.g. "Amount: ₹67.00", "Total Paid: 340")
-        for (line in lines) {
-            val l = line.lowercase(Locale.ROOT)
-            val isExplicitAmountLine = l.startsWith("amount") || l.startsWith("amt") ||
-                    l.startsWith("total paid") || l.startsWith("paid amount") ||
-                    l.startsWith("transaction amount") || l.startsWith("txn amount") ||
-                    l.startsWith("debited amount") || l.startsWith("credited amount") ||
-                    l.contains("total amount") || l.contains("amount paid")
-
-            if (isExplicitAmountLine) {
-                val lineMatcher = amountRegex.matcher(line)
-                if (lineMatcher.find()) {
-                    val str1 = lineMatcher.group(1)
-                    val str2 = lineMatcher.group(2)
-                    val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
-                    val parsed = raw?.toDoubleOrNull()
-                    if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
-                }
-                val decMatcher = decimalRegex.matcher(line)
-                if (decMatcher.find()) {
-                    val parsed = decMatcher.group(1)?.replace(",", "")?.trim()?.toDoubleOrNull()
-                    if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
-                }
-            }
+        // First try structured scoring across lines (handles currency symbol priority, balances, promos, IDs)
+        selectBestAmountCandidate(lines, observations = null)?.let {
+            if (!it.isNegativeContext) return it.amount
         }
 
-        // Priority 2: Standard Currency symbol pattern: e.g. "₹340", "₹ 1,500.00", "Rs 500", "INR 1,200.00", "$45.20", "500/-"
-        val matcher = amountRegex.matcher(cleanText)
-        while (matcher.find()) {
-            val str1 = matcher.group(1)
-            val str2 = matcher.group(2)
-            val raw = (str1 ?: str2)?.replace(",", "")?.replace("/-", "")?.trim()
-            val parsed = raw?.toDoubleOrNull()
-            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) {
-                val matchStart = matcher.start()
-                val prefix = cleanText.substring(maxOf(0, matchStart - 15), matchStart).lowercase(Locale.ROOT)
-                val isAccountOrRef = prefix.contains("ref") || prefix.contains("utr") || prefix.contains("id") ||
-                        prefix.contains("txn") || prefix.contains("a/c") || prefix.contains("ending") ||
-                        prefix.contains("card") || prefix.contains("••••") || prefix.contains("****") ||
-                        prefix.contains("xxxx")
-                if (!isAccountOrRef) {
-                    return parsed
-                }
-            }
-        }
-
-        // Priority 3: Action word pattern: e.g. "debited by 500.00", "spent 45.00", "paid 120.00"
+        // Fallback: Action word pattern: e.g. "debited by 500.00", "spent 45.00", "paid 120.00"
         val actionMatcher = actionAmountRegex.matcher(cleanText)
         if (actionMatcher.find()) {
             val raw = actionMatcher.group(1)?.replace(",", "")?.trim()
@@ -621,36 +1304,7 @@ object FinancialTextParser {
             if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
         }
 
-        // Priority 4: Standalone line number in receipts (e.g. "67", "340" or "1500" on its own line)
-        for (i in lines.indices) {
-            val line = lines[i]
-            val prevLine = if (i > 0) lines[i - 1].lowercase(Locale.ROOT) else ""
-            val nextLine = if (i + 1 < lines.size) lines[i + 1].lowercase(Locale.ROOT) else ""
-
-            if (line.contains("%") || line.contains(":") || line.contains("••••") || line.contains("****")) continue
-
-            val cleanLine = line.replace("₹", "")
-                .replace("Rs.", "")
-                .replace("Rs", "")
-                .replace("INR", "")
-                .replace("$", "")
-                .trim()
-
-            if (cleanLine.matches(Regex("""^[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?$""")) || cleanLine.matches(Regex("""^[0-9]+(?:\.[0-9]{1,2})?$"""))) {
-                val parsed = cleanLine.replace(",", "").toDoubleOrNull()
-                val isYear = parsed != null && parsed >= 2020.0 && parsed <= 2035.0
-                val isTime = cleanLine.length == 4 && (prevLine.contains("am") || prevLine.contains("pm") || nextLine.contains("am") || nextLine.contains("pm"))
-                val isRefContext = prevLine.contains("ref") || prevLine.contains("utr") || prevLine.contains("id") || prevLine.contains("txn") ||
-                        nextLine.contains("ref") || nextLine.contains("utr") || nextLine.contains("id") || nextLine.contains("txn") ||
-                        prevLine.contains("debited from") || prevLine.contains("ending") || prevLine.contains("a/c")
-
-                if (parsed != null && parsed > 0.0 && !isYear && !isTime && !isRefContext && cleanLine.length in 1..8) {
-                    return parsed
-                }
-            }
-        }
-
-        // Priority 5: Fallback for bank statement rows with standalone 2-decimal numbers (e.g. "1,499.00")
+        // Fallback for bank statement rows with standalone 2-decimal numbers (e.g. "1,499.00")
         val decimalMatcher = decimalRegex.matcher(cleanText)
         if (decimalMatcher.find()) {
             val raw = decimalMatcher.group(1)?.replace(",", "")?.trim()
@@ -726,6 +1380,77 @@ object FinancialTextParser {
             return matcher.group(1)?.trim()
         }
         return null
+    }
+
+    fun extractTime(text: String): String? {
+        val cleanText = text.replace(Regex("""https?://\S+"""), " ")
+        val time12Regex = Regex("""(?i)\b(1[0-2]|0?[1-9]):([0-5][0-9])(?::[0-5][0-9])?\s*([ap]m)\b""")
+        val lines = cleanText.split("\n", "\r")
+
+        // Prefer a 12-hour timestamp that appears on the same line as a date
+        for (line in lines) {
+            if (dateRegex.matcher(line).find()) {
+                val match = time12Regex.find(line)
+                if (match != null) {
+                    return format12HourTime(
+                        hour = match.groupValues[1].toInt(),
+                        minute = match.groupValues[2].toInt(),
+                        amPm = match.groupValues[3]
+                    )
+                }
+            }
+        }
+
+        // Otherwise take the first 12-hour time with AM/PM
+        time12Regex.find(cleanText)?.let { match ->
+            return format12HourTime(
+                hour = match.groupValues[1].toInt(),
+                minute = match.groupValues[2].toInt(),
+                amPm = match.groupValues[3]
+            )
+        }
+
+        // 24-hour time with seconds (e.g. 14:35:10) or explicit context (at 14:35 / 14:35 hrs / IST)
+        val time24WithSecRegex = Regex("""\b([01]?[0-9]|2[0-3]):([0-5][0-9]):[0-5][0-9]\b""")
+        time24WithSecRegex.find(cleanText)?.let { match ->
+            return format24HourTime(match.groupValues[1].toInt(), match.groupValues[2].toInt())
+        }
+
+        val time24ContextRegex = Regex("""(?i)(?:\bat\b|@|\btime\s*[:=]|\bhrs\b|\bist\b|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\s+)\s*([01]?[0-9]|2[0-3]):([0-5][0-9])\b(?!\s*[ap]m)""")
+        time24ContextRegex.find(cleanText)?.let { match ->
+            return format24HourTime(match.groupValues[1].toInt(), match.groupValues[2].toInt())
+        }
+
+        val time24SuffixRegex = Regex("""(?i)\b([01]?[0-9]|2[0-3]):([0-5][0-9])\s*(?:hrs|ist)\b""")
+        time24SuffixRegex.find(cleanText)?.let { match ->
+            return format24HourTime(match.groupValues[1].toInt(), match.groupValues[2].toInt())
+        }
+
+        return null
+    }
+
+    private fun format12HourTime(hour: Int, minute: Int, amPm: String): String {
+        val h24 = when {
+            amPm.equals("am", ignoreCase = true) && hour == 12 -> 0
+            amPm.equals("pm", ignoreCase = true) && hour < 12 -> hour + 12
+            else -> hour
+        }
+        return format24HourTime(h24, minute)
+    }
+
+    private fun format24HourTime(hour24: Int, minute: Int): String {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, hour24)
+        cal.set(Calendar.MINUTE, minute)
+        return SimpleDateFormat("h:mm a", Locale.US).format(cal.time)
+    }
+
+    fun formatTime(timestampMillis: Long): String {
+        return SimpleDateFormat("h:mm a", Locale.US).format(Date(timestampMillis))
+    }
+
+    fun getCurrentTimeFormatted(): String {
+        return SimpleDateFormat("h:mm a", Locale.US).format(Date())
     }
 
     private fun sanitizeSender(sender: String): String {

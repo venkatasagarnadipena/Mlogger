@@ -11,26 +11,13 @@
     <fields>;
 }
 
-# Google ML Kit Text Recognition & Native JNI Rules
--keep class com.google.mlkit.** { *; }
--keep interface com.google.mlkit.** { *; }
--keep class com.google.android.gms.tasks.** { *; }
--keep class com.google.android.gms.vision.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_text_common.** { *; }
--keep class com.google.android.libraries.vision.** { *; }
--keep class org.tensorflow.** { *; }
--keep class com.google.android.odml.** { *; }
-
-# Keep native methods and C++ bindings
--keepclasseswithmembernames class * {
-    native <methods>;
+# Google ML Kit Text Recognition & Component Discovery Rules
+# (AAR consumer rules already keep @UsedBy*, zbuf protos, and native <methods>)
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
 }
-
-# Keep attributes required for reflection and ML Kit pipeline
--keepattributes *Annotation*
--keepattributes Signature
--keepattributes InnerClasses
--keepattributes EnclosingMethod
+-keep class com.google.mlkit.vision.text.TextRecognition { *; }
+-keep class com.google.mlkit.vision.text.latin.TextRecognizerOptions { *; }
 
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**

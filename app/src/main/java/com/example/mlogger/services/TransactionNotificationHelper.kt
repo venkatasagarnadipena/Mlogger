@@ -70,16 +70,19 @@ object TransactionNotificationHelper {
         )
 
         val currency = AppDataRepository.currencySymbol
-        val merchantDisplay = transaction.merchant.ifBlank { "Unidentified Vendor" }
+        val transactionName = transaction.subcategory.ifBlank { "General" }
+        val dateTimeDisplay = listOf(transaction.date.trim(), transaction.timestamp.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(", ")
         val amountDisplay = "$currency${String.format(Locale.US, "%.2f", transaction.amount)}"
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(com.example.mlogger.R.drawable.ic_stat_mlogger)
             .setContentTitle("New Transaction Detected")
-            .setContentText("$amountDisplay • $merchantDisplay on ${transaction.date}. Tap to review.")
+            .setContentText("$amountDisplay • $transactionName on $dateTimeDisplay. Tap to review.")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("$amountDisplay at $merchantDisplay on ${transaction.date}.\nDetected from ${transaction.source.displayName}. Tap to review and confirm logging into your budget.")
+                    .bigText("$amountDisplay • $transactionName on $dateTimeDisplay.\nDetected from ${transaction.source.displayName}. Tap to review and confirm logging into your budget.")
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)

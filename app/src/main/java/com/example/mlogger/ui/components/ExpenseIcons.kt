@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.mlogger.data.ExpenseCategory
 
@@ -73,7 +74,8 @@ object ExpenseIcons {
         "Maintenance" to Icons.Default.Build,
         "Fees & Charges" to Icons.Default.Receipt,
         "General" to Icons.Default.Category,
-        "Other" to Icons.Default.Category
+        "Other" to Icons.Default.Category,
+        "Others" to Icons.Default.Widgets
     )
 
     val defaultCategoryIcons: Map<ExpenseCategory, ImageVector> = mapOf(
@@ -157,6 +159,8 @@ object ExpenseIcons {
             lower.contains("fee") || lower.contains("charge") || lower.contains("penalty") ||
                     lower.contains("tax") || lower.contains("interest") || lower.contains("fine") ||
                     lower.contains("atm") -> Icons.Default.Receipt
+
+            lower.contains("others") -> Icons.Default.Widgets
 
             // Investment fallback
             lower.contains("gold") -> GoldBarIcon

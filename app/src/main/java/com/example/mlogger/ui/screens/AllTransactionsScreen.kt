@@ -563,12 +563,16 @@ fun TransactionItemCard(
 
                     Spacer(modifier = Modifier.height(3.dp))
 
+                    val dateTimeDisplay = listOf(item.date.trim(), item.timestamp.trim())
+                        .filter { it.isNotEmpty() }
+                        .joinToString(", ")
+
                     val subtitleParts = buildList {
-                        if (item.merchant.isNotBlank() && item.subcategory.isNotBlank()) {
+                        if (item.merchant.isNotBlank() && !item.merchant.equals(item.subcategory, ignoreCase = true) && item.subcategory.isNotBlank()) {
                             add(item.subcategory)
                         }
-                        if (item.date.isNotBlank()) {
-                            add(item.date)
+                        if (dateTimeDisplay.isNotEmpty()) {
+                            add(dateTimeDisplay)
                         }
                         if (item.paymentMethod.isNotBlank()) {
                             add(item.paymentMethod)

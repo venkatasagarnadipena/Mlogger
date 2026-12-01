@@ -72,7 +72,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppDataRepository.initialize(applicationContext)
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
         enableEdgeToEdge()
         setContent {
             MLoggerTheme {
@@ -106,14 +108,23 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    private fun consumeIntent(intent: Intent) {
+        intent.action = null
+        intent.data = null
+        intent.replaceExtras(Bundle())
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        // Ignore stale share intents replayed when restoring the task from Android Recents
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val action = intent.action
         val type = intent.type
 
         if (action == "com.example.mlogger.ACTION_VIEW_EXTRACTED_TRANSACTIONS") {
             openSmartImportOnStart = true
             smartImportTrigger++
+            consumeIntent(intent)
             return
         }
 
@@ -138,6 +149,8 @@ class MainActivity : ComponentActivity() {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
             }) ?: clipUri ?: intent.data
+
+            consumeIntent(intent)
 
             if (!sharedText.isNullOrBlank() && uri == null) {
                 openSmartImportOnStart = true
@@ -176,6 +189,8 @@ class MainActivity : ComponentActivity() {
                 if (clipUris.isNotEmpty()) uris = ArrayList(clipUris)
             }
 
+            consumeIntent(intent)
+
             if (!uris.isNullOrEmpty()) {
                 openSmartImportOnStart = true
                 smartImportTrigger++
@@ -191,6 +206,7 @@ class MainActivity : ComponentActivity() {
         // Handle opening a PDF or image directly with MLogger or UPI intent
         if (action == Intent.ACTION_VIEW) {
             val uri = intent.data
+            consumeIntent(intent)
             if (uri != null) {
                 openSmartImportOnStart = true
                 smartImportTrigger++

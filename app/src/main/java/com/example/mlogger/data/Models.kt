@@ -94,7 +94,8 @@ data class ExpenseItem(
     val merchant: String = "",
     val note: String = "",
     val paymentMethod: String = "Debit card",
-    val planId: String = ""
+    val planId: String = "",
+    val timestamp: String = ""
 )
 
 data class InvestmentItem(

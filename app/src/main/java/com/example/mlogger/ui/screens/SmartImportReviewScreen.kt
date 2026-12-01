@@ -22,7 +22,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -160,8 +159,10 @@ fun SmartImportReviewScreen(
     var showSmsRestrictionDialog by remember { mutableStateOf(false) }
     var showPasteTextDialog by remember { mutableStateOf(false) }
     var showScannedTextReviewDialog by remember { mutableStateOf(false) }
+    var showXiaomiSetupDialog by remember { mutableStateOf(false) }
     var scannedTextToReview by remember { mutableStateOf("") }
     var editingTransaction by remember { mutableStateOf<ExtractedTransaction?>(null) }
+    val isXiaomiDevice = remember { isXiaomiFamilyDevice() }
 
     var isNotificationAccessGranted by remember {
         mutableStateOf(
@@ -412,6 +413,14 @@ fun SmartImportReviewScreen(
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("Enable", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (isXiaomiDevice) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { showXiaomiSetupDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("MIUI Setup", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -789,13 +798,14 @@ fun SmartImportReviewScreen(
                     coroutineScope.launch {
                         isProcessing = true
                         processingMessage = "Scanning SMS alerts for $label..."
-                        val extracted = DocumentExtractionService.scanDeviceSmsInbox(
+                        val scanResult = DocumentExtractionService.scanDeviceSmsInboxDetailed(
                             context = context,
                             limit = 200,
                             startDateMillis = startDateMillis,
                             endDateMillis = endDateMillis
                         )
                         isProcessing = false
+                        val extracted = scanResult.transactions
                         if (extracted.isNotEmpty()) {
                             AppDataRepository.addPendingExtractedTransactions(extracted)
                             selectedFilterSource = ExtractionSource.SMS
@@ -804,8 +814,24 @@ fun SmartImportReviewScreen(
                                 "Found ${extracted.size} transactions for $label! (Total pending: ${AppDataRepository.pendingExtractedTransactions.size})",
                                 Toast.LENGTH_SHORT
                             ).show()
+                        } else if (!scanResult.querySucceeded) {
+                            if (isXiaomiDevice) {
+                                showXiaomiSetupDialog = true
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    scanResult.errorMessage ?: "Unable to read SMS inbox.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        } else if (scanResult.totalMessagesScanned == 0 && isXiaomiDevice) {
+                            showXiaomiSetupDialog = true
                         } else {
-                            Toast.makeText(context, "No financial SMS detected for $label.", Toast.LENGTH_LONG).show()
+                            Toast.makeText(
+                                context,
+                                "No financial SMS detected for $label (scanned ${scanResult.totalMessagesScanned} messages).",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
                 }
@@ -854,6 +880,7 @@ fun SmartImportReviewScreen(
 
         if (showSmsRestrictionDialog) {
             SmsRestrictionExplanationDialog(
+                isXiaomiDevice = isXiaomiDevice,
                 onDismiss = { showSmsRestrictionDialog = false },
                 onEnableNotificationTracking = {
                     showSmsRestrictionDialog = false
@@ -865,13 +892,26 @@ fun SmartImportReviewScreen(
                 },
                 onOpenAppSettings = {
                     showSmsRestrictionDialog = false
+                    if (isXiaomiDevice) {
+                        showXiaomiSetupDialog = true
+                    } else {
+                        openAppDetailsSettings(context)
+                    }
+                }
+            )
+        }
+
+        if (showXiaomiSetupDialog) {
+            XiaomiSetupDialog(
+                onDismiss = { showXiaomiSetupDialog = false },
+                onOpenPermissions = { openXiaomiPermissionsSettings(context) },
+                onOpenAutostart = { openXiaomiAutostartSettings(context) },
+                onOpenBattery = { openBatteryOptimizationSettings(context) },
+                onOpenNotificationAccess = {
                     try {
-                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                            data = Uri.fromParts("package", context.packageName, null)
-                        }
-                        context.startActivity(intent)
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     } catch (_: Exception) {
-                        Toast.makeText(context, "Please open Settings > Apps > MLogger", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Please open Settings > Notification Access", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -998,15 +1038,18 @@ fun ExtractedTransactionItemCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = transaction.merchant.ifBlank { "Unidentified Vendor" },
+                        text = transaction.subcategory.ifBlank { "General" },
                         color = TextWhite,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val dateTimeDisplay = listOf(transaction.date.trim(), transaction.timestamp.trim())
+                        .filter { it.isNotEmpty() }
+                        .joinToString(", ")
                     Text(
-                        text = "${transaction.date} • ${transaction.paymentMethod}${if (!transaction.accountOrCard.isNullOrBlank()) " (${transaction.accountOrCard})" else ""}",
+                        text = "$dateTimeDisplay • ${transaction.paymentMethod}${if (!transaction.accountOrCard.isNullOrBlank()) " (${transaction.accountOrCard})" else ""}",
                         color = TextMuted,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -1483,6 +1526,7 @@ fun ScannedTextReviewDialog(
 
 @Composable
 fun SmsRestrictionExplanationDialog(
+    isXiaomiDevice: Boolean = false,
     onDismiss: () -> Unit,
     onEnableNotificationTracking: () -> Unit,
     onOpenAppSettings: () -> Unit
@@ -1521,7 +1565,7 @@ fun SmsRestrictionExplanationDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Android & Google Play Protection",
+                            text = if (isXiaomiDevice) "Xiaomi MIUI / HyperOS & Play Protection" else "Android & Google Play Protection",
                             color = TextMuted,
                             fontSize = 12.sp
                         )
@@ -1529,13 +1573,21 @@ fun SmsRestrictionExplanationDialog(
                 }
 
                 Text(
-                    text = "Google strictly restricts direct SMS permissions on modern Android for security unless an app is chosen as your default SMS app.\n\n" +
-                            "💡 Recommended Alternative:\n" +
-                            "Use Automatic Alert Tracking. It detects transactions from Google Pay, PhonePe, Paytm, and Bank SMS alerts automatically with zero SMS permissions!\n\n" +
-                            "To enable direct SMS reading anyway:\n" +
-                            "1. Open App Info -> Tap ⋮ (3 dots in top-right)\n" +
-                            "2. Tap 'Allow restricted settings'\n" +
-                            "3. Return to Permissions and grant SMS.",
+                    text = if (isXiaomiDevice) {
+                        "Xiaomi MIUI/HyperOS blocks SMS and background auto-detection unless extra permissions are enabled:\n\n" +
+                                "1. App Info -> ⋮ -> 'Allow restricted settings' (Android 13+)\n" +
+                                "2. Other permissions -> Allow 'Service SMS' (bank/OTP messages)\n" +
+                                "3. Enable 'Autostart' & set Battery Saver to 'No restrictions'\n\n" +
+                                "Tap 'MIUI Setup' below for direct shortcuts, or use Auto Track."
+                    } else {
+                        "Google strictly restricts direct SMS permissions on modern Android for security unless an app is chosen as your default SMS app.\n\n" +
+                                "💡 Recommended Alternative:\n" +
+                                "Use Automatic Alert Tracking. It detects transactions from Google Pay, PhonePe, Paytm, and Bank SMS alerts automatically with zero SMS permissions!\n\n" +
+                                "To enable direct SMS reading anyway:\n" +
+                                "1. Open App Info -> Tap ⋮ (3 dots in top-right)\n" +
+                                "2. Tap 'Allow restricted settings'\n" +
+                                "3. Return to Permissions and grant SMS."
+                    },
                     color = TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
@@ -1551,7 +1603,7 @@ fun SmsRestrictionExplanationDialog(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite),
                         border = BorderStroke(1.dp, CardBorder)
                     ) {
-                        Text("App Info", fontSize = 12.sp)
+                        Text(if (isXiaomiDevice) "MIUI Setup" else "App Info", fontSize = 12.sp)
                     }
 
                     Button(
@@ -1572,6 +1624,157 @@ fun SmsRestrictionExplanationDialog(
             }
         }
     }
+}
+
+@Composable
+fun XiaomiSetupDialog(
+    onDismiss: () -> Unit,
+    onOpenPermissions: () -> Unit,
+    onOpenAutostart: () -> Unit,
+    onOpenBattery: () -> Unit,
+    onOpenNotificationAccess: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        CardContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            cornerRadius = 24.dp,
+            backgroundColor = CardBackground,
+            borderColor = CardBorder,
+            contentPadding = PaddingValues(20.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Xiaomi MIUI / HyperOS Setup",
+                    color = TextWhite,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Xiaomi hides bank/service SMS and kills background notification listeners by default. Enable these settings so SMS Sync & Auto-Detect work reliably:",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+
+                OutlinedButton(
+                    onClick = onOpenPermissions,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite),
+                    border = BorderStroke(1.dp, CardBorder)
+                ) {
+                    Text("1. Allow 'Service SMS' (Other permissions)", fontSize = 12.sp)
+                }
+
+                OutlinedButton(
+                    onClick = onOpenAutostart,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite),
+                    border = BorderStroke(1.dp, CardBorder)
+                ) {
+                    Text("2. Enable Autostart in Background", fontSize = 12.sp)
+                }
+
+                OutlinedButton(
+                    onClick = onOpenBattery,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite),
+                    border = BorderStroke(1.dp, CardBorder)
+                ) {
+                    Text("3. Battery Saver -> No restrictions", fontSize = 12.sp)
+                }
+
+                Button(
+                    onClick = onOpenNotificationAccess,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPurple)
+                ) {
+                    Text("4. Verify Notification Access", fontSize = 12.sp, color = TextWhite)
+                }
+
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text("Done", color = TextMuted, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun isXiaomiFamilyDevice(): Boolean {
+    val manufacturer = Build.MANUFACTURER?.lowercase(Locale.ROOT) ?: ""
+    val brand = Build.BRAND?.lowercase(Locale.ROOT) ?: ""
+    return manufacturer.contains("xiaomi") || manufacturer.contains("redmi") || manufacturer.contains("poco") ||
+        brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")
+}
+
+private fun openAppDetailsSettings(context: Context) {
+    try {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(context, "Please open Settings > Apps > MLogger", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun openXiaomiPermissionsSettings(context: Context) {
+    val attempts = listOf(
+        Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+            setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+            putExtra("extra_pkgname", context.packageName)
+        },
+        Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+            putExtra("extra_pkgname", context.packageName)
+        }
+    )
+    for (intent in attempts) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: Exception) {}
+    }
+    openAppDetailsSettings(context)
+}
+
+private fun openXiaomiAutostartSettings(context: Context) {
+    val attempts = listOf(
+        Intent().apply {
+            setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+        },
+        Intent("miui.intent.action.OP_AUTO_START").apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+    )
+    for (intent in attempts) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: Exception) {}
+    }
+    openAppDetailsSettings(context)
+}
+
+private fun openBatteryOptimizationSettings(context: Context) {
+    val attempts = listOf(
+        Intent().apply {
+            setClassName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
+            putExtra("package_name", context.packageName)
+            putExtra("package_label", "MLogger")
+        },
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    )
+    for (intent in attempts) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: Exception) {}
+    }
+    openAppDetailsSettings(context)
 }
 
 @Preview(showBackground = true, backgroundColor = 0xFF15151B)

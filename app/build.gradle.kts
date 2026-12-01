@@ -22,6 +22,10 @@ android {
         }
     }
 
+    androidResources {
+        localeFilters += listOf("en")
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -51,6 +55,11 @@ android {
             excludes += "/META-INF/NOTICE"
             excludes += "/META-INF/NOTICE.txt"
             excludes += "/META-INF/notice.txt"
+            excludes += "/META-INF/androidx/**"
+            excludes += "/META-INF/*.version"
+            excludes += "/META-INF/proguard/**"
+            excludes += "/META-INF/com.android.tools/**"
+            excludes += "DebugProbesKt.bin"
         }
     }
     compileOptions {
@@ -64,8 +73,6 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
-    implementation(libs.material)
 
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
@@ -77,7 +84,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.mlkit.text.recognition)
 
     testImplementation(libs.junit)

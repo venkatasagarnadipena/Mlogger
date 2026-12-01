@@ -17,15 +17,11 @@ object AppDataRepository {
 
     private const val PREFS_NAME = "mlogger_app_prefs"
     private const val KEY_INITIALIZED = "key_initialized"
-    private const val KEY_USER_NAME = "key_user_name"
-    private const val KEY_MONTHLY_BUDGET = "key_monthly_budget"
-    private const val KEY_CURRENCY_CODE = "key_currency_code"
-    private const val KEY_PLANS = "key_plans"
-    private const val KEY_EXPENSES = "key_expenses"
-    private const val KEY_INVESTMENTS = "key_investments"
-    private const val KEY_PENDING_TRANSACTIONS = "key_pending_transactions"
 
     private var appContext: Context? = null
+    private var dbHelper: MLoggerDatabaseHelper? = null
+    @Volatile
+    private var isInitializedInMemory = false
 
     // Tracks if app is currently in foreground to suppress notifications while active
     var isAppInForeground by mutableStateOf(false)
@@ -72,47 +68,50 @@ object AppDataRepository {
     // Pending Extracted Transactions (from SMS, PDF statements, and receipts awaiting user review)
     val pendingExtractedTransactions = mutableStateListOf<ExtractedTransaction>()
 
+    @Synchronized
     fun addPendingExtractedTransaction(item: ExtractedTransaction) {
-        // Prevent duplicate queueing of the same raw extraction, preserving genuine separate transactions
-        val isExactDuplicate = pendingExtractedTransactions.any { existing ->
-            existing.id == item.id ||
-            (existing.amount == item.amount &&
-             existing.merchant.equals(item.merchant, ignoreCase = true) &&
-             existing.date.equals(item.date, ignoreCase = true) &&
-             existing.rawText.isNotBlank() &&
-             existing.rawText == item.rawText)
-        }
-        if (!isExactDuplicate) {
-            pendingExtractedTransactions.add(0, item)
-            save()
-        }
+        addPendingExtractedTransactions(listOf(item))
     }
 
+    @Synchronized
     fun addPendingExtractedTransactions(items: List<ExtractedTransaction>) {
-        var addedAny = false
-        for (item in items) {
-            val isExactDuplicate = pendingExtractedTransactions.any { existing ->
-                existing.id == item.id ||
-                (existing.amount == item.amount &&
-                 existing.merchant.equals(item.merchant, ignoreCase = true) &&
-                 existing.date.equals(item.date, ignoreCase = true) &&
-                 existing.rawText.isNotBlank() &&
-                 existing.rawText == item.rawText)
+        if (items.isEmpty()) return
+        val insertAction = {
+            val addedItems = mutableListOf<ExtractedTransaction>()
+            for (item in items) {
+                val isExactDuplicate = pendingExtractedTransactions.any { existing ->
+                    existing.id == item.id ||
+                    (existing.amount == item.amount &&
+                     existing.merchant.equals(item.merchant, ignoreCase = true) &&
+                     existing.date.equals(item.date, ignoreCase = true) &&
+                     existing.rawText.isNotBlank() &&
+                     existing.rawText == item.rawText)
+                }
+                if (!isExactDuplicate) {
+                    pendingExtractedTransactions.add(0, item)
+                    addedItems.add(item)
+                }
             }
-            if (!isExactDuplicate) {
-                pendingExtractedTransactions.add(0, item)
-                addedAny = true
+            if (addedItems.isNotEmpty()) {
+                dbHelper?.insertPendingTransactionsAtTop(addedItems)
             }
         }
-        if (addedAny) {
-            save()
+        val mainLooper = try {
+            android.os.Looper.getMainLooper()
+        } catch (_: Throwable) {
+            null
+        }
+        if (mainLooper != null && android.os.Looper.myLooper() != mainLooper) {
+            android.os.Handler(mainLooper).post { insertAction() }
+        } else {
+            insertAction()
         }
     }
 
     fun removePendingExtractedTransaction(id: String) {
         val removed = pendingExtractedTransactions.removeAll { it.id == id }
         if (removed) {
-            save()
+            dbHelper?.deletePendingTransaction(id)
         }
     }
 
@@ -120,18 +119,20 @@ object AppDataRepository {
         val index = pendingExtractedTransactions.indexOfFirst { it.id == updated.id }
         if (index != -1) {
             pendingExtractedTransactions[index] = updated
-            save()
+            dbHelper?.updatePendingTransaction(updated)
         }
     }
 
     fun approveAndSaveExtractedTransactions(items: List<ExtractedTransaction>) {
+        if (items.isEmpty()) return
         val targetPlanId = activePlan?.id ?: ""
         val newExpenses = items.map { it.toExpenseItem(planId = targetPlanId) }
         expenses.addAll(0, newExpenses)
 
         val idsToRemove = items.map { it.id }.toSet()
         pendingExtractedTransactions.removeAll { idsToRemove.contains(it.id) }
-        save()
+        dbHelper?.insertExpensesAtTop(newExpenses)
+        dbHelper?.deletePendingTransactions(idsToRemove)
     }
 
     // Featured Fixed Deposit (derived dynamically from user's actual FD investments)
@@ -599,12 +600,22 @@ object AppDataRepository {
         return getRemainingDaysInPlanPeriod(plan)
     }
 
-    // Initialize repository and load persisted data
+    // Initialize repository and load persisted data from encrypted indexed SQLite
+    @Synchronized
     fun initialize(context: Context) {
         appContext = context.applicationContext
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (dbHelper == null) {
+            dbHelper = MLoggerDatabaseHelper(appContext!!)
+        }
+        if (isInitializedInMemory) {
+            return
+        }
 
-        val isInitialized = prefs.getBoolean(KEY_INITIALIZED, false)
+        val db = dbHelper!!
+        val prefs = appContext!!.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        db.migrateFromLegacyPrefsIfNeeded(prefs)
+
+        val isInitialized = db.getSetting(MLoggerDatabaseHelper.SETTING_INITIALIZED) == "1"
         if (!isInitialized) {
             // First run: Clean state, NO default mock plan!
             plans.clear()
@@ -615,305 +626,75 @@ object AppDataRepository {
             userName = "User"
             selectedCurrency = SupportedCurrencies.defaultCurrency
             save()
+            db.setSetting(MLoggerDatabaseHelper.SETTING_INITIALIZED, "1")
+            db.setSetting(MLoggerDatabaseHelper.SETTING_MIGRATED_PREFS, "1")
             prefs.edit().putBoolean(KEY_INITIALIZED, true).apply()
+            isInitializedInMemory = true
             return
         }
 
-        // Load saved state
-        userName = prefs.getString(KEY_USER_NAME, "User") ?: "User"
+        // Load saved settings
+        val storedUser = db.getSetting(MLoggerDatabaseHelper.SETTING_USER_NAME) ?: "User"
+        userName = SecureCryptoHelper.decryptField(storedUser).ifBlank { "User" }
 
-        val budgetVal = prefs.getFloat(KEY_MONTHLY_BUDGET, -1f)
-        monthlyBudget = if (budgetVal >= 0f) budgetVal.toDouble() else null
+        monthlyBudget = db.getSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET)?.toDoubleOrNull()
 
-        val currCode = prefs.getString(KEY_CURRENCY_CODE, "USD") ?: "USD"
+        val currCode = db.getSetting(MLoggerDatabaseHelper.SETTING_CURRENCY_CODE) ?: "USD"
         selectedCurrency = SupportedCurrencies.all.firstOrNull { it.code == currCode }
             ?: SupportedCurrencies.defaultCurrency
 
-        // Load Plans
+        // Load Plans (enforce strict single active plan)
         plans.clear()
-        val plansJson = prefs.getString(KEY_PLANS, null)
-        if (!plansJson.isNullOrEmpty()) {
-            try {
-                val array = JSONArray(plansJson)
-                var activeFound = false
-                for (i in 0 until minOf(MAX_PLANS, array.length())) {
-                    val obj = array.getJSONObject(i)
-                    val pType = try {
-                        PlanType.valueOf(obj.optString("planType", PlanType.MONTHLY.name))
-                    } catch (_: Exception) {
-                        PlanType.MONTHLY
-                    }
-                    val isPlanActive = obj.optBoolean("isActive", false)
-                    val effectiveActive = if (isPlanActive && !activeFound) {
-                        activeFound = true
-                        true
-                    } else if (i == 0 && !activeFound && i == array.length() - 1) {
-                        true
-                    } else false
-
-                    plans.add(
-                        Plan(
-                            id = obj.getString("id"),
-                            name = obj.getString("name"),
-                            initialPurse = obj.optDouble("initialPurse", 0.0),
-                            remainingPurse = obj.optDouble("remainingPurse", 0.0),
-                            essentialsBudget = obj.optDouble("essentialsBudget", 0.0),
-                            desiresBudget = obj.optDouble("desiresBudget", 0.0),
-                            investmentsAllocation = obj.optDouble("investmentsAllocation", 0.0),
-                            miscellaneousBudget = obj.optDouble("miscellaneousBudget", 0.0),
-                            isActive = effectiveActive,
-                            planType = pType,
-                            targetMonth = obj.optString("targetMonth", currentMonthName),
-                            targetYear = obj.optInt("targetYear", currentYear),
-                            currencyCode = obj.optString("currencyCode", selectedCurrency.code)
-                        )
-                    )
-                }
-                // Ensure at most one plan is active
-                if (plans.isNotEmpty() && plans.none { it.isActive }) {
-                    plans[0] = plans[0].copy(isActive = true)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+        val loadedPlans = db.loadAllPlans().take(MAX_PLANS).toMutableList()
+        if (loadedPlans.isNotEmpty() && loadedPlans.none { it.isActive }) {
+            loadedPlans[0] = loadedPlans[0].copy(isActive = true)
         }
+        plans.addAll(loadedPlans)
 
-        // Load Expenses
+        // Load Expenses, Investments & Pending Transactions
         expenses.clear()
-        val expensesJson = prefs.getString(KEY_EXPENSES, null)
-        if (!expensesJson.isNullOrEmpty()) {
-            try {
-                val array = JSONArray(expensesJson)
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val catName = obj.optString("category", ExpenseCategory.ESSENTIALS.name)
-                    val cat = try {
-                        ExpenseCategory.valueOf(catName)
-                    } catch (e: Exception) {
-                        ExpenseCategory.ESSENTIALS
-                    }
-                    expenses.add(
-                        ExpenseItem(
-                            id = obj.getString("id"),
-                            category = cat,
-                            subcategory = obj.getString("subcategory"),
-                            amount = obj.getDouble("amount"),
-                            date = obj.getString("date"),
-                            merchant = obj.optString("merchant", ""),
-                            note = obj.optString("note", ""),
-                            paymentMethod = obj.optString("paymentMethod", "Debit card"),
-                            planId = obj.optString("planId", "")
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+        expenses.addAll(db.loadAllExpenses())
 
-        // Load Investments
         investments.clear()
-        val investmentsJson = prefs.getString(KEY_INVESTMENTS, null)
-        if (!investmentsJson.isNullOrEmpty()) {
-            try {
-                val array = JSONArray(investmentsJson)
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val typeName = obj.optString("type", InvestmentType.STOCKS.name)
-                    val type = try {
-                        InvestmentType.valueOf(typeName)
-                    } catch (e: Exception) {
-                        InvestmentType.OTHER
-                    }
-                    investments.add(
-                        InvestmentItem(
-                            id = obj.getString("id"),
-                            name = obj.getString("name"),
-                            type = type,
-                            provider = obj.getString("provider"),
-                            amount = obj.getDouble("amount"),
-                            annualInterestRate = obj.optDouble("annualInterestRate", 0.0),
-                            durationMonths = obj.optInt("durationMonths", 0),
-                            startDate = obj.optString("startDate", ""),
-                            maturityDate = obj.optString("maturityDate", ""),
-                            expectedMaturityValue = obj.optDouble("expectedMaturityValue", 0.0),
-                            note = obj.optString("note", "")
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+        investments.addAll(db.loadAllInvestments())
 
-        // Load Pending Extracted Transactions
         reloadPendingTransactions()
 
         // Automatic Budget Plan Rollover check on app startup
         checkAndPerformRollover()
+        isInitializedInMemory = true
     }
 
     /**
-     * Reloads pending extracted transactions from SharedPreferences.
+     * Reloads pending extracted transactions from SQLite.
      * Ensures pending transactions are synchronized across app restarts, re-openings, and background SMS receptions.
      */
     fun reloadPendingTransactions() {
-        val context = appContext ?: return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val pendingJson = prefs.getString(KEY_PENDING_TRANSACTIONS, null)
-        val loadedList = mutableListOf<ExtractedTransaction>()
-        if (!pendingJson.isNullOrEmpty()) {
-            try {
-                val array = JSONArray(pendingJson)
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val type = try {
-                        TransactionType.valueOf(obj.optString("type", TransactionType.DEBIT.name))
-                    } catch (_: Exception) {
-                        TransactionType.DEBIT
-                    }
-                    val cat = try {
-                        ExpenseCategory.valueOf(obj.optString("category", ExpenseCategory.ESSENTIALS.name))
-                    } catch (_: Exception) {
-                        ExpenseCategory.ESSENTIALS
-                    }
-                    val src = try {
-                        ExtractionSource.valueOf(obj.optString("source", ExtractionSource.SMS.name))
-                    } catch (_: Exception) {
-                        ExtractionSource.SMS
-                    }
-                    loadedList.add(
-                        ExtractedTransaction(
-                            id = obj.optString("id", "ext_${System.currentTimeMillis()}_$i"),
-                            date = obj.optString("date", ""),
-                            amount = obj.getDouble("amount"),
-                            merchant = obj.optString("merchant", ""),
-                            note = obj.optString("note", ""),
-                            rawText = obj.optString("rawText", ""),
-                            type = type,
-                            category = cat,
-                            subcategory = obj.optString("subcategory", "General"),
-                            paymentMethod = obj.optString("paymentMethod", "Unknown"),
-                            source = src,
-                            accountOrCard = if (obj.has("accountOrCard")) obj.optString("accountOrCard") else null,
-                            isDuplicate = obj.optBoolean("isDuplicate", false),
-                            duplicateReason = if (obj.has("duplicateReason")) obj.optString("duplicateReason") else null,
-                            isSelected = obj.optBoolean("isSelected", true),
-                            isVerified = obj.optBoolean("isVerified", false),
-                            isNotificationSent = obj.optBoolean("isNotificationSent", false),
-                            notificationTimestamp = obj.optLong("notificationTimestamp", 0L)
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-
-        if (pendingExtractedTransactions.map { it.id } != loadedList.map { it.id }) {
+        val db = dbHelper ?: return
+        val loadedList = db.loadAllPendingTransactions()
+        if (pendingExtractedTransactions != loadedList) {
             pendingExtractedTransactions.clear()
             pendingExtractedTransactions.addAll(loadedList)
         }
     }
 
-    // Persist all data to SharedPreferences
+    // Persist full repository state atomically to encrypted SQLite
     fun save() {
-        val context = appContext ?: return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-
-        editor.putString(KEY_USER_NAME, userName)
+        val db = dbHelper ?: return
+        db.setSetting(MLoggerDatabaseHelper.SETTING_USER_NAME, SecureCryptoHelper.encryptField(userName))
         if (monthlyBudget != null) {
-            editor.putFloat(KEY_MONTHLY_BUDGET, monthlyBudget!!.toFloat())
+            db.setSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET, monthlyBudget!!.toString())
         } else {
-            editor.remove(KEY_MONTHLY_BUDGET)
+            db.removeSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET)
         }
-        editor.putString(KEY_CURRENCY_CODE, selectedCurrency.code)
+        db.setSetting(MLoggerDatabaseHelper.SETTING_CURRENCY_CODE, selectedCurrency.code)
+        db.setSetting(MLoggerDatabaseHelper.SETTING_INITIALIZED, "1")
+        db.setSetting(MLoggerDatabaseHelper.SETTING_MIGRATED_PREFS, "1")
 
-        // Serialize Plans
-        val plansArray = JSONArray()
-        for (plan in plans) {
-            val obj = JSONObject()
-            obj.put("id", plan.id)
-            obj.put("name", plan.name)
-            obj.put("initialPurse", plan.initialPurse)
-            obj.put("remainingPurse", plan.remainingPurse)
-            obj.put("essentialsBudget", plan.essentialsBudget)
-            obj.put("desiresBudget", plan.desiresBudget)
-            obj.put("investmentsAllocation", plan.investmentsAllocation)
-            obj.put("miscellaneousBudget", plan.miscellaneousBudget)
-            obj.put("isActive", plan.isActive)
-            obj.put("planType", plan.planType.name)
-            obj.put("targetMonth", plan.targetMonth)
-            obj.put("targetYear", plan.targetYear)
-            obj.put("currencyCode", plan.currencyCode)
-            plansArray.put(obj)
-        }
-        editor.putString(KEY_PLANS, plansArray.toString())
-
-        // Serialize Expenses
-        val expensesArray = JSONArray()
-        for (exp in expenses) {
-            val obj = JSONObject()
-            obj.put("id", exp.id)
-            obj.put("category", exp.category.name)
-            obj.put("subcategory", exp.subcategory)
-            obj.put("amount", exp.amount)
-            obj.put("date", exp.date)
-            obj.put("merchant", exp.merchant)
-            obj.put("note", exp.note)
-            obj.put("paymentMethod", exp.paymentMethod)
-            obj.put("planId", exp.planId)
-            expensesArray.put(obj)
-        }
-        editor.putString(KEY_EXPENSES, expensesArray.toString())
-
-        // Serialize Investments
-        val investmentsArray = JSONArray()
-        for (inv in investments) {
-            val obj = JSONObject()
-            obj.put("id", inv.id)
-            obj.put("name", inv.name)
-            obj.put("type", inv.type.name)
-            obj.put("provider", inv.provider)
-            obj.put("amount", inv.amount)
-            obj.put("annualInterestRate", inv.annualInterestRate)
-            obj.put("durationMonths", inv.durationMonths)
-            obj.put("startDate", inv.startDate)
-            obj.put("maturityDate", inv.maturityDate)
-            obj.put("expectedMaturityValue", inv.expectedMaturityValue)
-            obj.put("note", inv.note)
-            investmentsArray.put(obj)
-        }
-        editor.putString(KEY_INVESTMENTS, investmentsArray.toString())
-
-        // Serialize Pending Extracted Transactions
-        val pendingArray = JSONArray()
-        for (item in pendingExtractedTransactions) {
-            val obj = JSONObject()
-            obj.put("id", item.id)
-            obj.put("date", item.date)
-            obj.put("amount", item.amount)
-            obj.put("merchant", item.merchant)
-            obj.put("note", item.note)
-            obj.put("rawText", item.rawText)
-            obj.put("type", item.type.name)
-            obj.put("category", item.category.name)
-            obj.put("subcategory", item.subcategory)
-            obj.put("paymentMethod", item.paymentMethod)
-            obj.put("source", item.source.name)
-            if (item.accountOrCard != null) obj.put("accountOrCard", item.accountOrCard)
-            obj.put("isDuplicate", item.isDuplicate)
-            if (item.duplicateReason != null) obj.put("duplicateReason", item.duplicateReason)
-            obj.put("isSelected", item.isSelected)
-            obj.put("isVerified", item.isVerified)
-            obj.put("isNotificationSent", item.isNotificationSent)
-            obj.put("notificationTimestamp", item.notificationTimestamp)
-            pendingArray.put(obj)
-        }
-        editor.putString(KEY_PENDING_TRANSACTIONS, pendingArray.toString())
-
-        editor.apply()
+        db.replaceAllPlans(plans.toList())
+        db.replaceAllExpenses(expenses.toList())
+        db.replaceAllInvestments(investments.toList())
+        db.replaceAllPendingTransactions(pendingExtractedTransactions.toList())
     }
 
     data class BackupSummary(
@@ -923,6 +704,27 @@ object AppDataRepository {
         val pendingCount: Int,
         val backupDate: String
     )
+
+    fun exportBackup(password: String? = null): String {
+        val plainJson = exportBackupJson()
+        return if (!password.isNullOrBlank()) {
+            SecureCryptoHelper.encryptBackupWithPassword(plainJson, password)
+        } else {
+            plainJson
+        }
+    }
+
+    fun restoreBackup(content: String, password: String? = null): Result<BackupSummary> {
+        val jsonResult = if (SecureCryptoHelper.isEncryptedBackupEnvelope(content)) {
+            SecureCryptoHelper.decryptBackupWithPassword(content, password.orEmpty())
+        } else {
+            Result.success(content)
+        }
+        return jsonResult.fold(
+            onSuccess = { plainJson -> restoreBackupJson(plainJson) },
+            onFailure = { err -> Result.failure(err) }
+        )
+    }
 
     fun exportBackupJson(): String {
         val root = JSONObject()
@@ -969,6 +771,7 @@ object AppDataRepository {
             obj.put("note", exp.note)
             obj.put("paymentMethod", exp.paymentMethod)
             obj.put("planId", exp.planId)
+            obj.put("timestamp", exp.timestamp)
             expensesArray.put(obj)
         }
         root.put("expenses", expensesArray)
@@ -1014,6 +817,7 @@ object AppDataRepository {
             obj.put("isVerified", item.isVerified)
             obj.put("isNotificationSent", item.isNotificationSent)
             obj.put("notificationTimestamp", item.notificationTimestamp)
+            obj.put("timestamp", item.timestamp)
             pendingArray.put(obj)
         }
         root.put("pendingExtractedTransactions", pendingArray)
@@ -1098,7 +902,8 @@ object AppDataRepository {
                             merchant = obj.optString("merchant", ""),
                             note = obj.optString("note", ""),
                             paymentMethod = obj.optString("paymentMethod", "Debit card"),
-                            planId = obj.optString("planId", "")
+                            planId = obj.optString("planId", ""),
+                            timestamp = obj.optString("timestamp", "")
                         )
                     )
                 }
@@ -1177,7 +982,8 @@ object AppDataRepository {
                             isSelected = obj.optBoolean("isSelected", true),
                             isVerified = obj.optBoolean("isVerified", false),
                             isNotificationSent = obj.optBoolean("isNotificationSent", false),
-                            notificationTimestamp = obj.optLong("notificationTimestamp", 0L)
+                            notificationTimestamp = obj.optLong("notificationTimestamp", 0L),
+                            timestamp = obj.optString("timestamp", "")
                         )
                     )
                 }
@@ -1210,7 +1016,8 @@ object AppDataRepository {
         date: String,
         merchant: String,
         note: String,
-        paymentMethod: String
+        paymentMethod: String,
+        timestamp: String = SimpleDateFormat("h:mm a", Locale.US).format(Date())
     ) {
         val currentPlanId = activePlan?.id ?: ""
         val newExpense = ExpenseItem(
@@ -1222,21 +1029,24 @@ object AppDataRepository {
             merchant = merchant,
             note = note,
             paymentMethod = paymentMethod,
-            planId = currentPlanId
+            planId = currentPlanId,
+            timestamp = timestamp
         )
         expenses.add(0, newExpense)
-        save()
+        dbHelper?.insertExpenseAtTop(newExpense)
     }
 
     fun deleteExpense(id: String) {
-        expenses.removeAll { it.id == id }
-        save()
+        if (expenses.removeAll { it.id == id }) {
+            dbHelper?.deleteExpense(id)
+        }
     }
 
     fun deleteExpenses(ids: Set<String>) {
         if (ids.isEmpty()) return
-        expenses.removeAll { it.id in ids }
-        save()
+        if (expenses.removeAll { it.id in ids }) {
+            dbHelper?.deleteExpenses(ids)
+        }
     }
 
     fun updateExpense(
@@ -1247,21 +1057,24 @@ object AppDataRepository {
         date: String,
         merchant: String,
         note: String,
-        paymentMethod: String
+        paymentMethod: String,
+        timestamp: String? = null
     ) {
         val index = expenses.indexOfFirst { it.id == id }
         if (index != -1) {
             val old = expenses[index]
-            expenses[index] = old.copy(
+            val updated = old.copy(
                 category = category,
                 subcategory = subcategory,
                 amount = amount,
                 date = date,
                 merchant = merchant,
                 note = note,
-                paymentMethod = paymentMethod
+                paymentMethod = paymentMethod,
+                timestamp = timestamp ?: old.timestamp
             )
-            save()
+            expenses[index] = updated
+            dbHelper?.updateExpense(updated)
         }
     }
 
@@ -1292,7 +1105,7 @@ object AppDataRepository {
             note = if (note.isNotBlank()) note else "${type.displayName} • $duration months"
         )
         investments.add(0, newInv)
-        save()
+        dbHelper?.insertInvestmentAtTop(newInv)
     }
 
     fun updateInvestment(
@@ -1323,13 +1136,14 @@ object AppDataRepository {
                 note = if (note.isNotBlank()) note else "${type.displayName} • $duration months"
             )
             investments[index] = updated
-            save()
+            dbHelper?.updateInvestment(updated)
         }
     }
 
     fun deleteInvestment(id: String) {
-        investments.removeAll { it.id == id }
-        save()
+        if (investments.removeAll { it.id == id }) {
+            dbHelper?.deleteInvestment(id)
+        }
     }
 
     // Plan Management (Single active plan maintained)
@@ -1366,11 +1180,13 @@ object AppDataRepository {
         plans.add(newPlan)
         if (initialPurse > 0) {
             monthlyBudget = initialPurse
+            dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET, initialPurse.toString())
         }
         SupportedCurrencies.all.firstOrNull { it.code == currencyCode }?.let {
             selectedCurrency = it
+            dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_CURRENCY_CODE, it.code)
         }
-        save()
+        dbHelper?.replaceAllPlans(plans.toList())
         return true
     }
 
@@ -1409,12 +1225,14 @@ object AppDataRepository {
         if (updatedPlan.isActive) {
             if (initialPurse > 0) {
                 monthlyBudget = initialPurse
+                dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET, initialPurse.toString())
             }
             SupportedCurrencies.all.firstOrNull { it.code == currencyCode }?.let {
                 selectedCurrency = it
+                dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_CURRENCY_CODE, it.code)
             }
         }
-        save()
+        dbHelper?.upsertPlan(updatedPlan)
         return true
     }
 
@@ -1422,8 +1240,9 @@ object AppDataRepository {
         plans.removeAll { it.id == id }
         if (plans.isEmpty()) {
             monthlyBudget = null
+            dbHelper?.removeSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET)
         }
-        save()
+        dbHelper?.deletePlan(id)
     }
 
     fun selectPlan(planId: String) {
@@ -1438,50 +1257,61 @@ object AppDataRepository {
         if (selected != null) {
             if (selected.initialPurse > 0) {
                 monthlyBudget = selected.initialPurse
+                dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET, selected.initialPurse.toString())
             }
             SupportedCurrencies.all.firstOrNull { it.code == selected.currencyCode }?.let {
                 selectedCurrency = it
+                dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_CURRENCY_CODE, it.code)
             }
         }
-        save()
+        dbHelper?.replaceAllPlans(plans.toList())
     }
 
     fun updatePlanPurse(planId: String, newPurse: Double) {
         val index = plans.indexOfFirst { it.id == planId }
         if (index != -1) {
             val existing = plans[index]
-            plans[index] = existing.copy(initialPurse = newPurse, remainingPurse = newPurse)
+            val updated = existing.copy(initialPurse = newPurse, remainingPurse = newPurse)
+            plans[index] = updated
             if (existing.isActive) {
                 monthlyBudget = newPurse
+                dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET, newPurse.toString())
             }
-            save()
+            dbHelper?.upsertPlan(updated)
         }
     }
 
     // Budget & User Profile Management
     fun updateBudget(amount: Double?, currency: CurrencyInfo? = null) {
         monthlyBudget = amount
+        if (amount != null) {
+            dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET, amount.toString())
+        } else {
+            dbHelper?.removeSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET)
+        }
         if (currency != null) {
             selectedCurrency = currency
+            dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_CURRENCY_CODE, currency.code)
         }
         // Sync to active plan
         val active = activePlan
         if (active != null && amount != null) {
             val index = plans.indexOfFirst { it.id == active.id }
             if (index != -1) {
-                plans[index] = active.copy(
+                val updated = active.copy(
                     initialPurse = amount,
                     remainingPurse = amount,
                     currencyCode = currency?.code ?: active.currencyCode
                 )
+                plans[index] = updated
+                dbHelper?.upsertPlan(updated)
             }
         }
-        save()
     }
 
     fun updateUserName(name: String) {
         userName = name.trim().ifEmpty { "User" }
-        save()
+        dbHelper?.setSetting(MLoggerDatabaseHelper.SETTING_USER_NAME, SecureCryptoHelper.encryptField(userName))
     }
 
     data class InvestmentTypeBreakdown(

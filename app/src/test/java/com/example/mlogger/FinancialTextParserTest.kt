@@ -2,6 +2,8 @@ package com.example.mlogger
 
 import com.example.mlogger.data.ExtractionSource
 import com.example.mlogger.services.FinancialTextParser
+import com.example.mlogger.services.OcrLineObservation
+import com.example.mlogger.services.OcrSymbolInfo
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -259,5 +261,251 @@ class FinancialTextParserTest {
         )
         val amount = FinancialTextParser.extractUpiReceiptAmount(receiptLines)
         assertEquals(67.0, amount ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun testNotificationRejectsPromosRemindersAndChatSummaries() {
+        val promo = "PhonePe: Win cashback up to ₹500 on your next payment!"
+        val billReminder = "Paytm: Your electricity bill of ₹1,240 is due on 5 Dec. Pay now to avoid late fee."
+        val loanOffer = "CRED: Pre-approved loan offer of ₹50,000! Apply now."
+        val chatSummary = "WhatsApp: You received 2 new messages"
+        val substringOrder = "Android: Your order 250 is ready at store"
+        val downloadComplete = "System: Backup completed 14.50 MB"
+
+        assertNull("Promo should be ignored", FinancialTextParser.parseNotification("PhonePe", promo, isPaymentApp = true))
+        assertNull("Bill reminder should be ignored", FinancialTextParser.parseNotification("Paytm", billReminder, isPaymentApp = true))
+        assertNull("Loan offer should be ignored", FinancialTextParser.parseNotification("CRED", loanOffer, isPaymentApp = true))
+        assertNull("Chat unread summary should be ignored", FinancialTextParser.parseNotification("WhatsApp", chatSummary, isPaymentApp = false))
+        assertNull("Substring 'dr' in Android/order should be ignored", FinancialTextParser.parseNotification("Android", substringOrder, isPaymentApp = false))
+        assertNull("Completed download should be ignored", FinancialTextParser.parseNotification("System", downloadComplete, isPaymentApp = false))
+    }
+
+    @Test
+    fun testNotificationAcceptsGenuineUpiAndBankAlerts() {
+        val gpayAlert = "Google Pay: Paid ₹67 to Tea Stall"
+        val bankSmsAlert = "HDFC Bank: A/c XX1234 debited by Rs. 340.00 to Swiggy on 01-Dec-26"
+
+        val tx1 = FinancialTextParser.parseNotification("Google Pay", gpayAlert, isPaymentApp = true)
+        assertNotNull("Genuine GPay notification should parse", tx1)
+        assertEquals(67.0, tx1!!.amount, 0.001)
+
+        val tx2 = FinancialTextParser.parseNotification("HDFC Bank", bankSmsAlert, isPaymentApp = false)
+        assertNotNull("Genuine bank SMS notification should parse", tx2)
+        assertEquals(340.0, tx2!!.amount, 0.001)
+    }
+
+    @Test
+    fun testNotificationAcceptsCompactIndianBankAndRechargeAlerts() {
+        val compactRs = "HDFCBK: Rs500 debited from A/c **1234 to VPA tea@okicici on 01-12-26"
+        val rechargePaid = "Airtel: Paid ₹299 for Jio recharge for 9876543210. Ref 433512345678"
+        val paymentOf = "ICICI: Payment of Rs.1,250.00 to Amazon Pay completed"
+
+        val tx1 = FinancialTextParser.parseNotification("HDFCBK", compactRs, isPaymentApp = false)
+        assertNotNull("Compact Rs500 SMS notification should parse", tx1)
+        assertEquals(500.0, tx1!!.amount, 0.001)
+
+        val tx2 = FinancialTextParser.parseNotification("PhonePe", rechargePaid, isPaymentApp = true)
+        assertNotNull("Paid recharge alert should not be rejected as promo", tx2)
+        assertEquals(299.0, tx2!!.amount, 0.001)
+
+        val tx3 = FinancialTextParser.parseNotification("ICICI", paymentOf, isPaymentApp = false)
+        assertNotNull("Payment of Rs. alert should parse", tx3)
+        assertEquals(1250.0, tx3!!.amount, 0.001)
+    }
+
+    @Test
+    fun testUnfilteredSmsParsingSkipsPromoFilter() {
+        val text = "HDFCBK: Paid ₹299 for recharge now and win cashback up to ₹50"
+        val tx = FinancialTextParser.parseSms("HDFCBK", text, skipPromoFilter = true)
+        assertNotNull("Unfiltered mode should parse transaction even if promo keywords appear", tx)
+        assertEquals(299.0, tx!!.amount, 0.001)
+    }
+
+    @Test
+    fun testHyperOsBundledNotificationHeaderParsesConfirmedTransaction() {
+        val text = "2 new messages: HDFC Bank: A/c XX1234 debited by Rs.500.00 to Swiggy on 01-Dec-26"
+        val tx = FinancialTextParser.parseSms("2 new messages", text)
+        assertNotNull("HyperOS bundled notification with confirmed debit should parse", tx)
+        assertEquals(500.0, tx!!.amount, 0.001)
+    }
+
+    @Test
+    fun testSmartImportToExpenseItemUsesSubcategoryNaming() {
+        val sms = "Dear SBI User, your A/c ending 1234 is debited by Rs.1,500.00 on 25-Nov-24 to Swiggy UPI/432198765432."
+        val tx = FinancialTextParser.parseSms("SBI", sms)
+        assertNotNull(tx)
+        val expense = tx!!.toExpenseItem(planId = "plan-1")
+        assertEquals("", expense.merchant)
+        assertEquals(tx.subcategory, expense.subcategory)
+        assertTrue("Timestamp should be mapped", expense.timestamp.isNotBlank())
+    }
+
+    @Test
+    fun testTimestampMappedFromReceiptAndSms() {
+        val gpayText = """
+            Google Pay
+            Payment to
+            Starbucks Coffee
+            ₹67
+            Completed
+            Oct 24, 2024, 4:15 PM
+            UPI transaction ID: 433412345678
+        """.trimIndent()
+        val gpayTx = FinancialTextParser.parsePhonePeOrGooglePay(gpayText, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull(gpayTx)
+        assertEquals("4:15 PM", gpayTx!!.timestamp)
+
+        val sms24h = "HDFCBK: Rs 500.00 debited from A/c **1234 on 01-12-26 at 14:35 to Swiggy"
+        val smsTx = FinancialTextParser.parseSms("HDFCBK", sms24h)
+        assertNotNull(smsTx)
+        assertEquals("2:35 PM", smsTx!!.timestamp)
+
+        val smsFallbackMillis = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 1, 9, 5, 0)
+        }.timeInMillis
+        val smsNoTime = "Dear SBI User, A/c ending 1234 is debited by Rs.200.00 on 01-Dec-26 to Chai Point"
+        val fallbackTx = FinancialTextParser.parseSms("SBI", smsNoTime, smsFallbackMillis)
+        assertNotNull(fallbackTx)
+        assertEquals("9:05 AM", fallbackTx!!.timestamp)
+        assertEquals("9:05 AM", fallbackTx.toExpenseItem().timestamp)
+    }
+
+    @Test
+    fun testClutteredPaytmScreenshotIgnoresPromosBalancesAndIds() {
+        val clutteredPaytm = """
+            10:45 5G 98%
+            Paytm
+            Paid Successfully
+            ₹57
+            To: Chai Point
+            UPI ID: 9876543210@paytm
+            08:16 PM, 01 Dec 2026
+            Order ID: 20261201889911
+            UPI Ref No: 433512345678
+            Wallet Balance: ₹2,450.00
+            Convenience Fee: ₹2.00
+            Win up to ₹1000 Cashback on next scan
+            Refer & Earn ₹500
+        """.trimIndent()
+
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(clutteredPaytm, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse cluttered Paytm screenshot", tx)
+        assertEquals(57.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Chai Point", ignoreCase = true))
+        assertEquals("8:16 PM", tx.timestamp)
+    }
+
+    @Test
+    fun testClutteredPhonePeRowLayoutPicksPayeeAndAmountNotUpiId() {
+        val phonePeCluttered = """
+            Transaction Successful
+            08:16 PM on 01 Dec 2026
+            Paid to
+            Chai Point ₹57
+            chaipoint@ybl
+            Transfer Details
+            Transaction ID
+            T2612012016201234567890
+            Debited from
+            XXXXXX1234 ₹57
+            UTR: 433512345678
+            Available Balance
+            ₹14,200.50
+        """.trimIndent()
+
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(phonePeCluttered, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull("Should parse cluttered PhonePe details", tx)
+        assertEquals(57.0, tx!!.amount, 0.001)
+        assertTrue(tx.merchant.contains("Chai Point", ignoreCase = true))
+    }
+
+    @Test
+    fun testIndianLakhCommaFormatting() {
+        val text = """
+            Google Pay
+            Paid to
+            Apex Electronics
+            ₹1,25,000.00
+            Completed
+            UPI transaction ID: 433512345678
+        """.trimIndent()
+
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(text, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull(tx)
+        assertEquals(125000.0, tx!!.amount, 0.001)
+    }
+
+    @Test
+    fun testCrossValidationFixesExtraLeadingDigitCorruption857To57() {
+        val corruptedWithDetail = """
+            PhonePe
+            Transaction Successful
+            ₹857
+            Paid to Chai Point
+            Amount: ₹57.00
+            UTR: 433512345678
+        """.trimIndent()
+
+        val tx = FinancialTextParser.parsePhonePeOrGooglePay(corruptedWithDetail, ExtractionSource.IMAGE_RECEIPT)
+        assertNotNull(tx)
+        assertEquals(57.0, tx!!.amount, 0.001)
+    }
+
+    @Test
+    fun testSymbolAnomalyFixesMisreadRupeeGlyphAs857To57WhilePreservingReal857() {
+        // Case A: Leading '8' has low OCR confidence & abnormal height/gap (misread ₹/icon next to 57)
+        val corruptedSymbols = listOf(
+            OcrSymbolInfo("8", left = 100, top = 310, right = 134, bottom = 368, confidence = 0.52f),
+            OcrSymbolInfo("5", left = 160, top = 300, right = 200, bottom = 390, confidence = 0.96f),
+            OcrSymbolInfo("7", left = 206, top = 300, right = 246, bottom = 390, confidence = 0.97f)
+        )
+        val corruptedObs = listOf(
+            OcrLineObservation("PhonePe", left = 40, top = 120, right = 200, bottom = 152, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("Paid to Chai Point", left = 40, top = 210, right = 420, bottom = 242, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("₹857", left = 70, top = 300, right = 246, bottom = 390, confidence = 0.78f, imageWidth = 1080, imageHeight = 2400, symbols = corruptedSymbols),
+            OcrLineObservation("Win up to ₹500 cashback", left = 40, top = 900, right = 600, bottom = 930, imageWidth = 1080, imageHeight = 2400)
+        )
+
+        val fixed = FinancialTextParser.extractTransactionsFromOcrObservations(corruptedObs, "")
+        assertEquals(1, fixed.size)
+        assertEquals(57.0, fixed.first().amount, 0.001)
+
+        // Case B: Legitimate ₹857 with uniform digit sizes, tight spacing, and high confidence
+        val validSymbols = listOf(
+            OcrSymbolInfo("₹", left = 60, top = 305, right = 95, bottom = 390, confidence = 0.94f),
+            OcrSymbolInfo("8", left = 102, top = 300, right = 142, bottom = 390, confidence = 0.96f),
+            OcrSymbolInfo("5", left = 148, top = 300, right = 188, bottom = 390, confidence = 0.97f),
+            OcrSymbolInfo("7", left = 194, top = 300, right = 234, bottom = 390, confidence = 0.98f)
+        )
+        val validObs = listOf(
+            OcrLineObservation("PhonePe", left = 40, top = 120, right = 200, bottom = 152, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("Paid to Chai Point", left = 40, top = 210, right = 420, bottom = 242, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("₹857", left = 60, top = 300, right = 234, bottom = 390, confidence = 0.96f, imageWidth = 1080, imageHeight = 2400, symbols = validSymbols)
+        )
+
+        val valid = FinancialTextParser.extractTransactionsFromOcrObservations(validObs, "")
+        assertEquals(1, valid.size)
+        assertEquals(857.0, valid.first().amount, 0.001)
+    }
+
+    @Test
+    fun testSpatialRowReconstructionMergesSplitCurrencyAndPrioritizesHeroFontHeight() {
+        // Shuffled ML Kit block order: promo block came first in raw list, and "₹" + "57" are separate blocks on the same row
+        val shuffledObs = listOf(
+            OcrLineObservation("10:45", left = 30, top = 20, right = 110, bottom = 50, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("98%", left = 960, top = 20, right = 1050, bottom = 50, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("Get ₹500 cashback on next bill", left = 60, top = 1400, right = 780, bottom = 1432, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("Available Balance ₹12,500.00", left = 60, top = 1150, right = 680, bottom = 1182, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("57", left = 135, top = 360, right = 230, bottom = 455, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("₹", left = 80, top = 370, right = 120, bottom = 445, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("Paid to", left = 80, top = 250, right = 240, bottom = 282, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("Sharma General Store", left = 80, top = 295, right = 540, bottom = 330, imageWidth = 1080, imageHeight = 2400),
+            OcrLineObservation("Google Pay", left = 80, top = 160, right = 320, bottom = 195, imageWidth = 1080, imageHeight = 2400)
+        )
+
+        val result = FinancialTextParser.extractTransactionsFromOcrObservations(shuffledObs, "")
+        assertEquals(1, result.size)
+        assertEquals(57.0, result.first().amount, 0.001)
+        assertTrue(result.first().merchant.contains("Sharma", ignoreCase = true))
     }
 }

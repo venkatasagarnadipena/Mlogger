@@ -17,11 +17,14 @@ class SmsTransactionReceiver : BroadcastReceiver() {
         // Make sure AppDataRepository has context
         AppDataRepository.initialize(context.applicationContext)
 
-        for (sms in messages) {
-            val sender = sms.displayOriginatingAddress ?: "Bank"
-            val body = sms.displayMessageBody ?: continue
+        // Combine multipart SMS PDU segments per originating sender before parsing
+        val groupedBySender = messages.groupBy { it.displayOriginatingAddress ?: "Bank" }
+        for ((sender, segments) in groupedBySender) {
+            val fullBody = segments.mapNotNull { it.displayMessageBody }.joinToString("")
+            if (fullBody.isBlank()) continue
+            val timestampMillis = segments.firstOrNull()?.timestampMillis?.takeIf { it > 0L }
 
-            val transaction = FinancialTextParser.parseSms(sender, body) ?: continue
+            val transaction = FinancialTextParser.parseSms(sender, fullBody, timestampMillis) ?: continue
 
             // Stage in repository for user review
             AppDataRepository.addPendingExtractedTransaction(transaction)

@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,6 +50,7 @@ import com.example.mlogger.ui.components.PremiumDropdownMenuItem
 import com.example.mlogger.ui.components.PrimaryActionButton
 import com.example.mlogger.ui.components.SecondaryActionButton
 import com.example.mlogger.ui.components.StyledInputField
+import com.example.mlogger.ui.components.TimePickerInputField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.mlogger.ui.theme.AccentCyan
@@ -83,6 +86,9 @@ fun AddExpenseModal(
     val todayStr = remember {
         SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date())
     }
+    val nowTimeStr = remember {
+        SimpleDateFormat("h:mm a", Locale.US).format(Date())
+    }
 
     val isEditing = expenseToEdit != null || extractedTransactionToEdit != null
 
@@ -109,15 +115,21 @@ fun AddExpenseModal(
     var selectedDate by remember(editKey) {
         mutableStateOf(expenseToEdit?.date ?: extractedTransactionToEdit?.date ?: todayStr)
     }
+    var selectedTime by remember(editKey) {
+        mutableStateOf(
+            when {
+                expenseToEdit != null -> expenseToEdit.timestamp
+                extractedTransactionToEdit != null -> extractedTransactionToEdit.timestamp.ifBlank { nowTimeStr }
+                else -> nowTimeStr
+            }
+        )
+    }
     var selectedPaymentMethod by remember(editKey) {
         mutableStateOf(
             expenseToEdit?.paymentMethod?.ifBlank { "Debit card" }
                 ?: extractedTransactionToEdit?.paymentMethod?.ifBlank { "Debit card" }
                 ?: "Debit card"
         )
-    }
-    var merchantText by remember(editKey) {
-        mutableStateOf(expenseToEdit?.merchant ?: extractedTransactionToEdit?.merchant ?: "")
     }
     var noteText by remember(editKey) {
         mutableStateOf(expenseToEdit?.note ?: extractedTransactionToEdit?.note ?: "")
@@ -134,9 +146,9 @@ fun AddExpenseModal(
     )
 
     val subcategoriesForCategory = when (selectedCategory) {
-        ExpenseCategory.ESSENTIALS -> listOf("Groceries", "Rent", "Utilities", "Transportation", "Healthcare")
-        ExpenseCategory.DESIRES -> listOf("Dining Out", "Entertainment", "Hobbies", "Shopping", "Travel")
-        ExpenseCategory.MISCELLANEOUS -> listOf("Gifts & Donations", "Personal Care", "Maintenance", "Fees & Charges", "General", "Other")
+        ExpenseCategory.ESSENTIALS -> listOf("Groceries", "Rent", "Utilities", "Transportation", "Healthcare", "Others")
+        ExpenseCategory.DESIRES -> listOf("Dining Out", "Entertainment", "Hobbies", "Shopping", "Travel", "Others")
+        ExpenseCategory.MISCELLANEOUS -> listOf("Gifts & Donations", "Personal Care", "Maintenance", "Fees & Charges", "General", "Other", "Others")
         ExpenseCategory.INVESTMENTS -> listOf("Stocks", "Bonds", "Crypto", "Funds", "Gold", "Savings Account", "Other")
     }
 
@@ -162,6 +174,7 @@ fun AddExpenseModal(
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
                 .align(Alignment.CenterHorizontally)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             // Header with delete button if editing
@@ -329,7 +342,7 @@ fun AddExpenseModal(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Date & Payment Method Row
+            // Date & Time Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -342,26 +355,36 @@ fun AddExpenseModal(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Payment Method
-                val paymentMethods = listOf("UPI / QR", "Debit card", "Credit card", "Cash", "Bank Transfer")
-                PremiumDropdownField(
-                    label = "Payment method",
-                    valueText = selectedPaymentMethod,
-                    expanded = paymentDropdownExpanded,
-                    onExpandedChange = { paymentDropdownExpanded = it },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    paymentMethods.forEach { method ->
-                        val isSelected = method == selectedPaymentMethod
-                        PremiumDropdownMenuItem(
-                            text = method,
-                            selected = isSelected,
-                            onClick = {
-                                selectedPaymentMethod = method
-                                paymentDropdownExpanded = false
-                            }
-                        )
-                    }
+                TimePickerInputField(
+                    selectedTime = selectedTime,
+                    onTimeSelected = { selectedTime = it },
+                    label = "Time",
+                    placeholder = nowTimeStr,
+                    modifier = Modifier.weight(0.9f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Payment Method
+            val paymentMethods = listOf("UPI / QR", "Debit card", "Credit card", "Cash", "Bank Transfer")
+            PremiumDropdownField(
+                label = "Payment method",
+                valueText = selectedPaymentMethod,
+                expanded = paymentDropdownExpanded,
+                onExpandedChange = { paymentDropdownExpanded = it },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                paymentMethods.forEach { method ->
+                    val isSelected = method == selectedPaymentMethod
+                    PremiumDropdownMenuItem(
+                        text = method,
+                        selected = isSelected,
+                        onClick = {
+                            selectedPaymentMethod = method
+                            paymentDropdownExpanded = false
+                        }
+                    )
                 }
             }
 
@@ -405,11 +428,12 @@ fun AddExpenseModal(
                                     category = selectedCategory,
                                     subcategory = selectedSubcategory,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchantText.trim(),
+                                    merchant = "",
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod,
                                     isVerified = true,
-                                    isDuplicate = false
+                                    isDuplicate = false,
+                                    timestamp = selectedTime.ifBlank { nowTimeStr }
                                 )
                                 onSaveExtracted?.invoke(updated)
                             } else if (expenseToEdit != null) {
@@ -419,9 +443,10 @@ fun AddExpenseModal(
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchantText.trim(),
+                                    merchant = "",
                                     note = noteText.trim(),
-                                    paymentMethod = selectedPaymentMethod
+                                    paymentMethod = selectedPaymentMethod,
+                                    timestamp = selectedTime
                                 )
                             } else {
                                 AppDataRepository.addExpense(
@@ -429,9 +454,10 @@ fun AddExpenseModal(
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
                                     date = selectedDate.ifBlank { todayStr },
-                                    merchant = merchantText.trim(),
+                                    merchant = "",
                                     note = noteText.trim(),
-                                    paymentMethod = selectedPaymentMethod
+                                    paymentMethod = selectedPaymentMethod,
+                                    timestamp = selectedTime.ifBlank { nowTimeStr }
                                 )
                             }
                             onDismissRequest()

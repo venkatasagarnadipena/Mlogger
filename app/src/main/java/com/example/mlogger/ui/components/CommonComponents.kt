@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.BasicAlertDialog
@@ -911,6 +912,157 @@ fun DatePickerInputField(
                     todayDateBorderColor = AccentCyan
                 )
             )
+        }
+    }
+}
+
+/**
+ * Standardised Time Picker Input Field.
+ * Displays the selected timestamp and opens a Material3 TimePicker dialog on tap.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimePickerInputField(
+    selectedTime: String,
+    onTimeSelected: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Select time"
+) {
+    var showDialog by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            color = TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(InputBackground)
+                .clickable { showDialog = true }
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = selectedTime.ifEmpty { placeholder },
+                    color = if (selectedTime.isNotEmpty()) TextWhite else TextMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = "Select Time",
+                    tint = AccentCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+
+    if (showDialog) {
+        val (initialHour, initialMinute) = remember(selectedTime) {
+            val cal = java.util.Calendar.getInstance()
+            val formats = listOf("h:mm a", "hh:mm a", "H:mm", "HH:mm")
+            var parsed = false
+            for (pattern in formats) {
+                try {
+                    val sdf = java.text.SimpleDateFormat(pattern, java.util.Locale.US)
+                    sdf.isLenient = false
+                    val d = sdf.parse(selectedTime.trim())
+                    if (d != null) {
+                        cal.time = d
+                        parsed = true
+                        break
+                    }
+                } catch (_: Exception) {}
+            }
+            if (!parsed) {
+                cal.timeInMillis = System.currentTimeMillis()
+            }
+            cal.get(java.util.Calendar.HOUR_OF_DAY) to cal.get(java.util.Calendar.MINUTE)
+        }
+
+        val timePickerState = androidx.compose.material3.rememberTimePickerState(
+            initialHour = initialHour,
+            initialMinute = initialMinute,
+            is24Hour = false
+        )
+
+        BasicAlertDialog(onDismissRequest = { showDialog = false }) {
+            CardContainer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 380.dp),
+                cornerRadius = 24.dp,
+                backgroundColor = CardBackground
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Select Time",
+                        color = TextWhite,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp)
+                    )
+                    androidx.compose.material3.TimePicker(
+                        state = timePickerState,
+                        colors = androidx.compose.material3.TimePickerDefaults.colors(
+                            clockDialColor = InputBackground,
+                            clockDialSelectedContentColor = DeepBlack,
+                            clockDialUnselectedContentColor = TextWhite,
+                            selectorColor = AccentCyan,
+                            containerColor = CardBackground,
+                            periodSelectorBorderColor = CardBorder,
+                            periodSelectorSelectedContainerColor = AccentCyan.copy(alpha = 0.2f),
+                            periodSelectorUnselectedContainerColor = InputBackground,
+                            periodSelectorSelectedContentColor = AccentCyan,
+                            periodSelectorUnselectedContentColor = TextSecondary,
+                            timeSelectorSelectedContainerColor = AccentCyan.copy(alpha = 0.2f),
+                            timeSelectorUnselectedContainerColor = InputBackground,
+                            timeSelectorSelectedContentColor = AccentCyan,
+                            timeSelectorUnselectedContentColor = TextWhite
+                        )
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        androidx.compose.material3.TextButton(onClick = { showDialog = false }) {
+                            Text("Cancel", color = TextSecondary)
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                val cal = java.util.Calendar.getInstance()
+                                cal.set(java.util.Calendar.HOUR_OF_DAY, timePickerState.hour)
+                                cal.set(java.util.Calendar.MINUTE, timePickerState.minute)
+                                val formatter = java.text.SimpleDateFormat("h:mm a", java.util.Locale.US)
+                                onTimeSelected(formatter.format(cal.time))
+                                showDialog = false
+                            }
+                        ) {
+                            Text("OK", color = AccentCyan, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
     }
 }

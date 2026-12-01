@@ -32,7 +32,8 @@ data class ExtractedTransaction(
     var isSelected: Boolean = true,
     var isVerified: Boolean = false,
     var isNotificationSent: Boolean = false,
-    var notificationTimestamp: Long = 0L
+    var notificationTimestamp: Long = 0L,
+    var timestamp: String = ""
 ) {
     fun toExpenseItem(planId: String = ""): ExpenseItem {
         return ExpenseItem(
@@ -41,10 +42,11 @@ data class ExtractedTransaction(
             subcategory = subcategory,
             amount = amount,
             date = date,
-            merchant = merchant,
+            merchant = "",
             note = note.ifBlank { "Imported via ${source.displayName}" },
             paymentMethod = paymentMethod,
-            planId = planId
+            planId = planId,
+            timestamp = timestamp
         )
     }
 }
