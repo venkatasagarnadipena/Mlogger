@@ -69,6 +69,13 @@ enum class PlanType(val displayName: String) {
     YEARLY("Yearly")
 }
 
+enum class BillingCycle(val displayName: String) {
+    ONE_TIME("One-time"),
+    MONTHLY("Monthly"),
+    YEARLY("Yearly"),
+    CUSTOM("Custom")
+}
+
 data class Plan(
     val id: String,
     val name: String,
@@ -95,8 +102,25 @@ data class ExpenseItem(
     val note: String = "",
     val paymentMethod: String = "Debit card",
     val planId: String = "",
-    val timestamp: String = ""
-)
+    val timestamp: String = "",
+    val billingCycle: BillingCycle = BillingCycle.ONE_TIME,
+    val coverageDays: Int = 1,
+    val validUntil: String = ""
+) {
+    val isAmortized: Boolean
+        get() = billingCycle != BillingCycle.ONE_TIME || coverageDays > 1
+
+    val effectiveCoverageDays: Int
+        get() = when {
+            coverageDays > 1 -> coverageDays
+            billingCycle == BillingCycle.MONTHLY -> 30
+            billingCycle == BillingCycle.YEARLY -> 365
+            else -> 1
+        }
+
+    val dailyAmortizedAmount: Double
+        get() = if (effectiveCoverageDays > 1) amount / effectiveCoverageDays else amount
+}
 
 data class InvestmentItem(
     val id: String,

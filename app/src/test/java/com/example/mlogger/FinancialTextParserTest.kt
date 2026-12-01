@@ -608,4 +608,56 @@ class FinancialTextParserTest {
         assertEquals(250.0, txs[1].amount, 0.001)
         assertEquals(TransactionType.CREDIT, txs[1].type)
     }
+
+    @Test
+    fun testSingleLineSmsWithAvlBalDoesNotPickBalanceAsAmount() {
+        val sms1 = "A/c XX1234 debited by Rs.500 on 01-12-26 to Swiggy Avl Bal Rs.12,450.00"
+        val tx1 = FinancialTextParser.parseSms("HDFCBK", sms1)
+        assertNotNull("Should parse single-line SMS without periods", tx1)
+        assertEquals(500.0, tx1!!.amount, 0.001)
+        assertEquals(TransactionType.DEBIT, tx1.type)
+
+        val sms2 = "Acct *4321 debited for Rs:750.00 at Zomato on 01-Dec-26. AvlBal:Rs.18,000.00"
+        val tx2 = FinancialTextParser.parseSms("AXISBK", sms2)
+        assertNotNull("Should parse Rs:750.00 and ignore AvlBal:Rs.18,000.00", tx2)
+        assertEquals(750.0, tx2!!.amount, 0.001)
+
+        val sms3 = "AC X9988 debited by INR 250.00 on 01-Dec-26. Total Avail.bal INR 9,850.50. Call 18002094321 if not done by you"
+        val tx3 = FinancialTextParser.parseSms("KOTAKB", sms3)
+        assertNotNull("Should ignore Total Avail.bal and helpline 1800 number", tx3)
+        assertEquals(250.0, tx3!!.amount, 0.001)
+
+        val sms4 = "Credit Card XX4321 spent Rs 1,299.00 at Amazon. Avl Lmt Rs 48,701.00. SMS BLOCK to 567676"
+        val tx4 = FinancialTextParser.parseSms("SBICRD", sms4)
+        assertNotNull("Should ignore Avl Lmt and SMS shortcode", tx4)
+        assertEquals(1299.0, tx4!!.amount, 0.001)
+        assertEquals("Credit card", tx4.paymentMethod)
+    }
+
+    @Test
+    fun testMixedDebitAndCreditKeywordsInBankSmsResolvesCorrectDirection() {
+        val iciciSms = "ICICI Bank Acct XX123 debited for Rs 500.00 on 01-Dec-26; SWIGGY credited. UPI:433512345678"
+        val tx1 = FinancialTextParser.parseSms("ICICIB", iciciSms)
+        assertNotNull("Should parse ICICI dual-verb SMS", tx1)
+        assertEquals(500.0, tx1!!.amount, 0.001)
+        assertEquals(TransactionType.DEBIT, tx1.type)
+
+        val creditSms = "Your A/c XX5678 is credited with INR 2,500.00 on 01-12-26 via NEFT. Clear Bal INR 25,000.00"
+        val tx2 = FinancialTextParser.parseSms("SBIINB", creditSms)
+        assertNotNull("Should parse NEFT credit SMS and ignore Clear Bal", tx2)
+        assertEquals(2500.0, tx2!!.amount, 0.001)
+        assertEquals(TransactionType.CREDIT, tx2.type)
+        assertEquals("Bank transfer", tx2.paymentMethod)
+    }
+
+    @Test
+    fun testOtpSmsWithTransactionAmountIsRejectedWhileCompletedDebitIsAccepted() {
+        val otpSms = "123456 is your OTP for txn of INR 500.00 at Amazon. Do not share with anyone."
+        assertNull("Pending OTP SMS must not be logged as expense", FinancialTextParser.parseSms("HDFCBK", otpSms))
+
+        val completedSms = "Dear Customer, A/c XX1234 is debited by INR 500.00 at Amazon on 01-12-26. Ref 433512345678"
+        val tx = FinancialTextParser.parseSms("HDFCBK", completedSms)
+        assertNotNull("Completed debit SMS must be accepted", tx)
+        assertEquals(500.0, tx!!.amount, 0.001)
+    }
 }

@@ -109,12 +109,15 @@ fun AnalyticsScreen(
     }
 
     // Dynamic Period-Filtered Expenses & Investments
+    val expensesSnapshot = AppDataRepository.expenses.toList()
+    val investmentsSnapshot = AppDataRepository.investments.toList()
+
     val periodExpenses = remember(
         selectedTimeframe,
         dayOffset,
         monthOffset,
         yearOffset,
-        AppDataRepository.expenses.size
+        expensesSnapshot
     ) {
         AppDataRepository.getPeriodExpenses(selectedTimeframe, dayOffset, monthOffset, yearOffset)
     }
@@ -124,7 +127,7 @@ fun AnalyticsScreen(
         dayOffset,
         monthOffset,
         yearOffset,
-        AppDataRepository.investments.size
+        investmentsSnapshot
     ) {
         AppDataRepository.getPeriodInvestments(selectedTimeframe, dayOffset, monthOffset, yearOffset)
     }
@@ -150,10 +153,10 @@ fun AnalyticsScreen(
     }
 
     // Overall Investment Portfolio Metrics & Breakdown
-    val portfolioMetrics = remember(AppDataRepository.investments.size, AppDataRepository.expenses.size) {
+    val portfolioMetrics = remember(investmentsSnapshot, expensesSnapshot) {
         AppDataRepository.getPortfolioMetrics()
     }
-    val investmentTypeBreakdowns = remember(AppDataRepository.investments.size, AppDataRepository.expenses.size) {
+    val investmentTypeBreakdowns = remember(investmentsSnapshot, expensesSnapshot) {
         val breakdowns = AppDataRepository.getInvestmentsByType()
         breakdowns.map {
             com.example.mlogger.ui.components.InvestmentTypeBreakdown(

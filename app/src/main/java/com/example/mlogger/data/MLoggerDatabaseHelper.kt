@@ -25,7 +25,7 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "mlogger_secure.db"
-        private const val DATABASE_VERSION = 1
+        private const val DATABASE_VERSION = 2
 
         const val SETTING_USER_NAME = "user_name"
         const val SETTING_CURRENCY_CODE = "currency_code"
@@ -84,7 +84,10 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 note TEXT NOT NULL,
                 payment_method TEXT NOT NULL,
                 plan_id TEXT NOT NULL,
-                sort_order INTEGER NOT NULL
+                sort_order INTEGER NOT NULL,
+                billing_cycle TEXT NOT NULL DEFAULT 'ONE_TIME',
+                coverage_days INTEGER NOT NULL DEFAULT 1,
+                valid_until TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -135,7 +138,10 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 is_verified INTEGER NOT NULL,
                 is_notification_sent INTEGER NOT NULL,
                 notification_timestamp INTEGER NOT NULL,
-                sort_order INTEGER NOT NULL
+                sort_order INTEGER NOT NULL,
+                billing_cycle TEXT NOT NULL DEFAULT 'ONE_TIME',
+                coverage_days INTEGER NOT NULL DEFAULT 1,
+                valid_until TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -145,6 +151,30 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 2) {
+            ensureColumnExists(db, "expenses", "billing_cycle", "TEXT NOT NULL DEFAULT 'ONE_TIME'")
+            ensureColumnExists(db, "expenses", "coverage_days", "INTEGER NOT NULL DEFAULT 1")
+            ensureColumnExists(db, "expenses", "valid_until", "TEXT NOT NULL DEFAULT ''")
+            ensureColumnExists(db, "pending_extracted_transactions", "billing_cycle", "TEXT NOT NULL DEFAULT 'ONE_TIME'")
+            ensureColumnExists(db, "pending_extracted_transactions", "coverage_days", "INTEGER NOT NULL DEFAULT 1")
+            ensureColumnExists(db, "pending_extracted_transactions", "valid_until", "TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
+    private fun ensureColumnExists(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        var exists = false
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx != -1 && cursor.getString(nameIdx).equals(column, ignoreCase = true)) {
+                    exists = true
+                    break
+                }
+            }
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+        }
     }
 
     // --- Settings ---
@@ -263,12 +293,34 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
             val noteIdx = c.getColumnIndexOrThrow("note")
             val payIdx = c.getColumnIndexOrThrow("payment_method")
             val planIdx = c.getColumnIndexOrThrow("plan_id")
+            val cycleIdx = c.getColumnIndex("billing_cycle")
+            val daysIdx = c.getColumnIndex("coverage_days")
+            val validUntilIdx = c.getColumnIndex("valid_until")
 
             while (c.moveToNext()) {
                 val cat = try {
                     ExpenseCategory.valueOf(c.getString(catIdx))
                 } catch (_: Exception) {
                     ExpenseCategory.ESSENTIALS
+                }
+                val cycle = if (cycleIdx != -1 && !c.isNull(cycleIdx)) {
+                    try {
+                        BillingCycle.valueOf(c.getString(cycleIdx))
+                    } catch (_: Exception) {
+                        BillingCycle.ONE_TIME
+                    }
+                } else {
+                    BillingCycle.ONE_TIME
+                }
+                val covDays = if (daysIdx != -1 && !c.isNull(daysIdx)) {
+                    c.getInt(daysIdx).coerceAtLeast(1)
+                } else {
+                    1
+                }
+                val validUntil = if (validUntilIdx != -1 && !c.isNull(validUntilIdx)) {
+                    c.getString(validUntilIdx)
+                } else {
+                    ""
                 }
                 list.add(
                     ExpenseItem(
@@ -281,7 +333,10 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         note = SecureCryptoHelper.decryptField(c.getString(noteIdx)),
                         paymentMethod = c.getString(payIdx),
                         planId = c.getString(planIdx),
-                        timestamp = c.getString(tsIdx)
+                        timestamp = c.getString(tsIdx),
+                        billingCycle = cycle,
+                        coverageDays = covDays,
+                        validUntil = validUntil
                     )
                 )
             }
@@ -460,6 +515,9 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
             val verIdx = c.getColumnIndexOrThrow("is_verified")
             val notifIdx = c.getColumnIndexOrThrow("is_notification_sent")
             val notifTsIdx = c.getColumnIndexOrThrow("notification_timestamp")
+            val cycleIdx = c.getColumnIndex("billing_cycle")
+            val daysIdx = c.getColumnIndex("coverage_days")
+            val validUntilIdx = c.getColumnIndex("valid_until")
 
             while (c.moveToNext()) {
                 val type = try {
@@ -476,6 +534,25 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     ExtractionSource.valueOf(c.getString(srcIdx))
                 } catch (_: Exception) {
                     ExtractionSource.SMS
+                }
+                val cycle = if (cycleIdx != -1 && !c.isNull(cycleIdx)) {
+                    try {
+                        BillingCycle.valueOf(c.getString(cycleIdx))
+                    } catch (_: Exception) {
+                        BillingCycle.ONE_TIME
+                    }
+                } else {
+                    BillingCycle.ONE_TIME
+                }
+                val covDays = if (daysIdx != -1 && !c.isNull(daysIdx)) {
+                    c.getInt(daysIdx).coerceAtLeast(1)
+                } else {
+                    1
+                }
+                val validUntil = if (validUntilIdx != -1 && !c.isNull(validUntilIdx)) {
+                    c.getString(validUntilIdx)
+                } else {
+                    ""
                 }
                 list.add(
                     ExtractedTransaction(
@@ -497,7 +574,10 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         isVerified = c.getInt(verIdx) == 1,
                         isNotificationSent = c.getInt(notifIdx) == 1,
                         notificationTimestamp = c.getLong(notifTsIdx),
-                        timestamp = c.getString(tsIdx)
+                        timestamp = c.getString(tsIdx),
+                        billingCycle = cycle,
+                        coverageDays = covDays,
+                        validUntil = validUntil
                     )
                 )
             }
@@ -813,6 +893,9 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("payment_method", item.paymentMethod)
             put("plan_id", item.planId)
             put("sort_order", sortOrder)
+            put("billing_cycle", item.billingCycle.name)
+            put("coverage_days", item.coverageDays.coerceAtLeast(1))
+            put("valid_until", item.validUntil)
         }
     }
 
@@ -865,6 +948,9 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("is_notification_sent", if (item.isNotificationSent) 1 else 0)
             put("notification_timestamp", item.notificationTimestamp)
             put("sort_order", sortOrder)
+            put("billing_cycle", item.billingCycle.name)
+            put("coverage_days", item.coverageDays.coerceAtLeast(1))
+            put("valid_until", item.validUntil)
         }
     }
 

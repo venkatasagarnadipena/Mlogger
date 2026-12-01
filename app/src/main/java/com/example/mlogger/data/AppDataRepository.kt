@@ -11,6 +11,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 object AppDataRepository {
     const val MAX_PLANS = 1
@@ -68,27 +71,60 @@ object AppDataRepository {
     // Pending Extracted Transactions (from SMS, PDF statements, and receipts awaiting user review)
     val pendingExtractedTransactions = mutableStateListOf<ExtractedTransaction>()
 
-    @Synchronized
-    fun addPendingExtractedTransaction(item: ExtractedTransaction) {
-        addPendingExtractedTransactions(listOf(item))
+    private val pendingLock = Any()
+    private val pendingTransactionsCache = mutableListOf<ExtractedTransaction>()
+    private val autoDetectionExecutor: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "mlogger-autodetect").apply { isDaemon = true }
+        }
     }
 
-    @Synchronized
-    fun addPendingExtractedTransactions(items: List<ExtractedTransaction>) {
-        if (items.isEmpty()) return
-        val insertAction = {
-            val addedItems = mutableListOf<ExtractedTransaction>()
+    fun runOnAutoDetectionExecutor(task: () -> Unit) {
+        autoDetectionExecutor.execute(task)
+    }
+
+    private fun syncPendingStateList() {
+        val snapshot = synchronized(pendingLock) { pendingTransactionsCache.toList() }
+        val mainLooper = try {
+            android.os.Looper.getMainLooper()
+        } catch (_: Throwable) {
+            null
+        }
+        val applyToStateList = {
+            val latestSnapshot = synchronized(pendingLock) { pendingTransactionsCache.toList() }
+            if (pendingExtractedTransactions.toList() != latestSnapshot) {
+                pendingExtractedTransactions.clear()
+                pendingExtractedTransactions.addAll(latestSnapshot)
+            }
+        }
+        if (mainLooper != null && android.os.Looper.myLooper() != mainLooper) {
+            android.os.Handler(mainLooper).post { applyToStateList() }
+        } else {
+            if (pendingExtractedTransactions.toList() != snapshot) {
+                pendingExtractedTransactions.clear()
+                pendingExtractedTransactions.addAll(snapshot)
+            }
+        }
+    }
+
+    fun addPendingExtractedTransaction(item: ExtractedTransaction): Boolean {
+        return addPendingExtractedTransactions(listOf(item)).isNotEmpty()
+    }
+
+    fun addPendingExtractedTransactions(items: List<ExtractedTransaction>): List<ExtractedTransaction> {
+        if (items.isEmpty()) return emptyList()
+        val addedItems = mutableListOf<ExtractedTransaction>()
+        synchronized(pendingLock) {
+            // Keep test-seeded Compose lists synchronized when running without SQLite
+            if (pendingTransactionsCache.isEmpty() && pendingExtractedTransactions.isNotEmpty() && dbHelper == null) {
+                pendingTransactionsCache.addAll(pendingExtractedTransactions)
+            }
             for (item in items) {
-                val isExactDuplicate = pendingExtractedTransactions.any { existing ->
-                    existing.id == item.id ||
-                    (existing.amount == item.amount &&
-                     existing.merchant.equals(item.merchant, ignoreCase = true) &&
-                     existing.date.equals(item.date, ignoreCase = true) &&
-                     existing.rawText.isNotBlank() &&
-                     existing.rawText == item.rawText)
+                val isDuplicate = pendingTransactionsCache.any { existing ->
+                    isDuplicatePendingTransaction(existing, item)
                 }
-                if (!isExactDuplicate) {
-                    pendingExtractedTransactions.add(0, item)
+                if (!isDuplicate) {
+                    pendingTransactionsCache.add(0, item)
                     addedItems.add(item)
                 }
             }
@@ -96,31 +132,168 @@ object AppDataRepository {
                 dbHelper?.insertPendingTransactionsAtTop(addedItems)
             }
         }
-        val mainLooper = try {
-            android.os.Looper.getMainLooper()
-        } catch (_: Throwable) {
-            null
+        if (addedItems.isNotEmpty()) {
+            syncPendingStateList()
         }
-        if (mainLooper != null && android.os.Looper.myLooper() != mainLooper) {
-            android.os.Handler(mainLooper).post { insertAction() }
-        } else {
-            insertAction()
+        return addedItems
+    }
+
+    fun isAlreadyRecordedAutoTransaction(incoming: ExtractedTransaction): Boolean {
+        val incomingRef = extractRefToken(incoming)
+        val existingList = expenses.toList()
+        return existingList.any { exp ->
+            val sameAmount = kotlin.math.abs(exp.amount - incoming.amount) < 0.01
+            if (!sameAmount || !sameCalendarDay(exp.date, incoming.date)) {
+                false
+            } else if (incomingRef != null && exp.note.contains(incomingRef, ignoreCase = true)) {
+                true
+            } else {
+                exp.timestamp.isNotBlank() &&
+                    incoming.timestamp.isNotBlank() &&
+                    timestampsClose(exp.timestamp, incoming.timestamp, maxDiffMinutes = 1) &&
+                    exp.subcategory.equals(incoming.subcategory, ignoreCase = true)
+            }
         }
     }
 
+    private fun isDuplicatePendingTransaction(
+        existing: ExtractedTransaction,
+        incoming: ExtractedTransaction
+    ): Boolean {
+        if (existing.id == incoming.id) return true
+
+        val sameAmount = kotlin.math.abs(existing.amount - incoming.amount) < 0.01
+        if (!sameAmount || existing.type != incoming.type) return false
+        if (!sameCalendarDay(existing.date, incoming.date)) return false
+
+        val normExisting = normalizeRawTextForDedup(existing.rawText)
+        val normIncoming = normalizeRawTextForDedup(incoming.rawText)
+        if (normExisting.length >= 16 && normIncoming.length >= 16) {
+            if (normExisting == normIncoming ||
+                normExisting.contains(normIncoming) ||
+                normIncoming.contains(normExisting)
+            ) {
+                return true
+            }
+        }
+
+        val refExisting = extractRefToken(existing)
+        val refIncoming = extractRefToken(incoming)
+        if (refExisting != null && refIncoming != null) {
+            return refExisting == refIncoming
+        }
+
+        if (existing.source == ExtractionSource.SMS &&
+            incoming.source == ExtractionSource.SMS &&
+            timestampsClose(existing.timestamp, incoming.timestamp, maxDiffMinutes = 2)
+        ) {
+            val genericNames = setOf(
+                "", "bank", "bank alert", "bank sms", "upi", "upi merchant",
+                "phonepe payee", "paytm payee", "google pay payee", "unidentified vendor"
+            )
+            val m1 = existing.merchant.trim().lowercase(Locale.US)
+            val m2 = incoming.merchant.trim().lowercase(Locale.US)
+            val compatibleMerchant = m1 == m2 ||
+                m1 in genericNames ||
+                m2 in genericNames ||
+                (m1.length >= 3 && m2.length >= 3 && (m1.contains(m2) || m2.contains(m1)))
+            val sameSubcategory = !existing.subcategory.equals("General", ignoreCase = true) &&
+                existing.subcategory.equals(incoming.subcategory, ignoreCase = true)
+            if (compatibleMerchant || sameSubcategory) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private fun normalizeRawTextForDedup(rawText: String): String {
+        if (rawText.isBlank()) return ""
+        var text = rawText.trim().lowercase(Locale.US)
+            .replace(Regex("""\s+"""), " ")
+            .replace(Regex("""^\d+\s+new\s+messages?\s*:\s*"""), "")
+
+        val colonIdx = text.indexOf(':')
+        if (colonIdx in 1..38) {
+            val prefix = text.substring(0, colonIdx)
+            val isSemanticOrTimePrefix = Regex("""(?i)\b(?:rs|inr|amt|amount|bal|utr|ref|txn|order|paid|debited|credited)\b|\d$""")
+                .containsMatchIn(prefix)
+            if (!isSemanticOrTimePrefix) {
+                text = text.substring(colonIdx + 1).trim()
+            }
+        }
+
+        return text
+            .replace(Regex("""\b(?:rs|re)\.?\s*:?\s*([0-9])"""), "₹$1")
+            .replace(Regex("""\binr\s*:?\s*([0-9])"""), "₹$1")
+            .take(220)
+    }
+
+    private fun extractRefToken(tx: ExtractedTransaction): String? {
+        val sources = listOfNotNull(tx.accountOrCard, tx.note)
+        val regex = Regex("""(?i)\b(?:utr|ref)\s*[:=]\s*([A-Za-z0-9_-]{6,35})""")
+        for (src in sources) {
+            val match = regex.find(src)
+            if (match != null) {
+                return match.groupValues[1].uppercase(Locale.US)
+            }
+        }
+        return null
+    }
+
+    private fun sameCalendarDay(dateA: String, dateB: String): Boolean {
+        if (dateA.trim().equals(dateB.trim(), ignoreCase = true)) return true
+        val parsedA = parseExpenseDate(dateA) ?: return false
+        val parsedB = parseExpenseDate(dateB) ?: return false
+        return toEpochDay(parsedA) == toEpochDay(parsedB)
+    }
+
+    private fun timestampsClose(tsA: String, tsB: String, maxDiffMinutes: Int): Boolean {
+        if (tsA.isBlank() || tsB.isBlank()) return false
+        if (tsA.trim().equals(tsB.trim(), ignoreCase = true)) return true
+        val minA = parseMinuteOfDay(tsA) ?: return false
+        val minB = parseMinuteOfDay(tsB) ?: return false
+        val diff = kotlin.math.abs(minA - minB)
+        return diff <= maxDiffMinutes || kotlin.math.abs(diff - 1440) <= maxDiffMinutes
+    }
+
+    private fun parseMinuteOfDay(ts: String): Int? {
+        val match = Regex("""(?i)(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]m)?""").find(ts.trim()) ?: return null
+        val rawHour = match.groupValues[1].toIntOrNull() ?: return null
+        val minute = match.groupValues[2].toIntOrNull() ?: return null
+        val amPm = match.groupValues[3]
+        if (minute !in 0..59) return null
+        val hour24 = when {
+            amPm.equals("am", ignoreCase = true) -> if (rawHour == 12) 0 else rawHour
+            amPm.equals("pm", ignoreCase = true) -> if (rawHour < 12) rawHour + 12 else rawHour
+            else -> rawHour
+        }
+        if (hour24 !in 0..23) return null
+        return hour24 * 60 + minute
+    }
+
     fun removePendingExtractedTransaction(id: String) {
-        val removed = pendingExtractedTransactions.removeAll { it.id == id }
-        if (removed) {
-            dbHelper?.deletePendingTransaction(id)
+        val removed = synchronized(pendingLock) {
+            val r = pendingTransactionsCache.removeAll { it.id == id }
+            if (r) {
+                dbHelper?.deletePendingTransaction(id)
+            }
+            r
+        }
+        if (removed || pendingExtractedTransactions.any { it.id == id }) {
+            syncPendingStateList()
         }
     }
 
     fun updatePendingExtractedTransaction(updated: ExtractedTransaction) {
-        val index = pendingExtractedTransactions.indexOfFirst { it.id == updated.id }
-        if (index != -1) {
-            pendingExtractedTransactions[index] = updated
+        synchronized(pendingLock) {
+            val index = pendingTransactionsCache.indexOfFirst { it.id == updated.id }
+            if (index != -1) {
+                pendingTransactionsCache[index] = updated
+            }
             dbHelper?.updatePendingTransaction(updated)
         }
+        syncPendingStateList()
     }
 
     fun approveAndSaveExtractedTransactions(items: List<ExtractedTransaction>) {
@@ -130,9 +303,19 @@ object AppDataRepository {
         expenses.addAll(0, newExpenses)
 
         val idsToRemove = items.map { it.id }.toSet()
-        pendingExtractedTransactions.removeAll { idsToRemove.contains(it.id) }
-        dbHelper?.insertExpensesAtTop(newExpenses)
-        dbHelper?.deletePendingTransactions(idsToRemove)
+        synchronized(pendingLock) {
+            pendingTransactionsCache.removeAll { idsToRemove.contains(it.id) }
+            dbHelper?.insertExpensesAtTop(newExpenses)
+            dbHelper?.deletePendingTransactions(idsToRemove)
+        }
+        syncPendingStateList()
+    }
+
+    internal fun clearPendingTransactionsForTest() {
+        synchronized(pendingLock) {
+            pendingTransactionsCache.clear()
+        }
+        syncPendingStateList()
     }
 
     // Featured Fixed Deposit (derived dynamically from user's actual FD investments)
@@ -214,19 +397,218 @@ object AppDataRepository {
         return null
     }
 
-    fun isExpenseInPlanPeriod(exp: ExpenseItem, plan: Plan): Boolean {
-        val date = parseExpenseDate(exp.date)
-        if (date != null) {
-            val cal = Calendar.getInstance()
-            cal.time = date
-            val expYear = cal.get(Calendar.YEAR)
-            return if (plan.planType == PlanType.YEARLY) {
-                expYear == plan.targetYear
-            } else {
-                val expMonth = cal.get(Calendar.MONTH)
-                val planMonthIdx = getMonthIndex(plan.targetMonth)
-                expYear == plan.targetYear && expMonth == planMonthIdx
+    private val utcTimeZone: TimeZone = TimeZone.getTimeZone("UTC")
+    private const val MILLIS_PER_DAY = 86_400_000L
+
+    data class ExpenseValidityInfo(
+        val cycleLabel: String,
+        val totalDays: Int,
+        val remainingDays: Int,
+        val startsInDays: Int,
+        val validUntilFormatted: String,
+        val dailyRate: Double,
+        val isExpired: Boolean
+    )
+
+    fun toEpochDay(year: Int, monthZeroBased: Int, dayOfMonth: Int): Long {
+        val utc = Calendar.getInstance(utcTimeZone)
+        utc.clear()
+        utc.set(year, monthZeroBased, dayOfMonth, 0, 0, 0)
+        return utc.timeInMillis / MILLIS_PER_DAY
+    }
+
+    fun toEpochDay(date: Date): Long {
+        val local = Calendar.getInstance().apply { time = date }
+        return toEpochDay(
+            local.get(Calendar.YEAR),
+            local.get(Calendar.MONTH),
+            local.get(Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    fun currentEpochDay(): Long = toEpochDay(Date())
+
+    fun formatEpochDay(epochDay: Long): String {
+        val fmt = SimpleDateFormat("MMM d, yyyy", Locale.US).apply {
+            timeZone = utcTimeZone
+        }
+        return fmt.format(Date(epochDay * MILLIS_PER_DAY))
+    }
+
+    fun computeCoverageEndAndDays(
+        startDateStr: String,
+        billingCycle: BillingCycle,
+        customDays: Int = 1,
+        customValidUntil: String = ""
+    ): Pair<Int, String> {
+        val startDate = parseExpenseDate(startDateStr) ?: Date()
+        val startCal = Calendar.getInstance().apply { time = startDate }
+        val startDay = toEpochDay(startDate)
+
+        return when (billingCycle) {
+            BillingCycle.ONE_TIME -> 1 to ""
+            BillingCycle.MONTHLY -> {
+                val endCal = (startCal.clone() as Calendar).apply {
+                    add(Calendar.MONTH, 1)
+                    add(Calendar.DAY_OF_YEAR, -1)
+                }
+                val endDay = maxOf(startDay, toEpochDay(endCal.time))
+                val days = (endDay - startDay + 1).toInt().coerceAtLeast(1)
+                days to formatEpochDay(endDay)
             }
+            BillingCycle.YEARLY -> {
+                val endCal = (startCal.clone() as Calendar).apply {
+                    add(Calendar.YEAR, 1)
+                    add(Calendar.DAY_OF_YEAR, -1)
+                }
+                val endDay = maxOf(startDay, toEpochDay(endCal.time))
+                val days = (endDay - startDay + 1).toInt().coerceAtLeast(1)
+                days to formatEpochDay(endDay)
+            }
+            BillingCycle.CUSTOM -> {
+                if (customDays > 1) {
+                    val endDay = startDay + customDays - 1
+                    customDays to formatEpochDay(endDay)
+                } else if (customValidUntil.isNotBlank()) {
+                    val endDate = parseExpenseDate(customValidUntil)
+                    if (endDate != null) {
+                        val endDay = maxOf(startDay, toEpochDay(endDate))
+                        val days = (endDay - startDay + 1).toInt().coerceAtLeast(1)
+                        days to formatEpochDay(endDay)
+                    } else {
+                        1 to ""
+                    }
+                } else {
+                    1 to ""
+                }
+            }
+        }
+    }
+
+    fun getExpenseCoverageEpochDays(exp: ExpenseItem): Pair<Long, Long>? {
+        val startDate = parseExpenseDate(exp.date) ?: return null
+        val startDay = toEpochDay(startDate)
+        if (!exp.isAmortized) return startDay to startDay
+
+        val endDay = when {
+            exp.coverageDays > 1 -> startDay + exp.coverageDays - 1
+            exp.validUntil.isNotBlank() -> {
+                parseExpenseDate(exp.validUntil)?.let { maxOf(startDay, toEpochDay(it)) }
+                    ?: run {
+                        val (days, _) = computeCoverageEndAndDays(exp.date, exp.billingCycle)
+                        startDay + days - 1
+                    }
+            }
+            else -> {
+                val (days, _) = computeCoverageEndAndDays(exp.date, exp.billingCycle)
+                startDay + days - 1
+            }
+        }
+        return startDay to maxOf(startDay, endDay)
+    }
+
+    fun getExpenseDailyRate(exp: ExpenseItem): Double {
+        val cov = getExpenseCoverageEpochDays(exp)
+        return if (cov != null) {
+            val totalDays = (cov.second - cov.first + 1).coerceAtLeast(1L)
+            exp.amount / totalDays.toDouble()
+        } else {
+            exp.dailyAmortizedAmount
+        }
+    }
+
+    fun getExpenseShareForRange(exp: ExpenseItem, rangeStartDay: Long, rangeEndDay: Long): Double {
+        val cov = getExpenseCoverageEpochDays(exp) ?: return 0.0
+        val overlapStart = maxOf(cov.first, rangeStartDay)
+        val overlapEnd = minOf(cov.second, rangeEndDay)
+        if (overlapEnd < overlapStart) return 0.0
+        val overlapDays = overlapEnd - overlapStart + 1
+        val totalDays = (cov.second - cov.first + 1).coerceAtLeast(1L)
+        if (overlapDays == totalDays) return exp.amount
+        return (exp.amount / totalDays.toDouble()) * overlapDays.toDouble()
+    }
+
+    fun getExpenseValidityInfo(
+        exp: ExpenseItem,
+        referenceDay: Long = currentEpochDay()
+    ): ExpenseValidityInfo? {
+        if (!exp.isAmortized) return null
+        val cov = getExpenseCoverageEpochDays(exp)
+        val totalDays: Int
+        val startDay: Long
+        val endDay: Long
+        if (cov != null) {
+            startDay = cov.first
+            endDay = cov.second
+            totalDays = (endDay - startDay + 1).toInt().coerceAtLeast(1)
+        } else {
+            totalDays = exp.effectiveCoverageDays
+            startDay = referenceDay
+            endDay = referenceDay + totalDays - 1
+        }
+
+        val startsInDays = if (referenceDay < startDay) (startDay - referenceDay).toInt() else 0
+        val isExpired = referenceDay > endDay
+        val remainingDays = when {
+            isExpired -> 0
+            referenceDay < startDay -> totalDays
+            else -> (endDay - referenceDay + 1).toInt().coerceAtLeast(1)
+        }
+        val validUntilFormatted = exp.validUntil.ifBlank { formatEpochDay(endDay) }
+        val cycleLabel = if (exp.billingCycle == BillingCycle.CUSTOM) {
+            "${totalDays}d Custom"
+        } else {
+            exp.billingCycle.displayName
+        }
+
+        return ExpenseValidityInfo(
+            cycleLabel = cycleLabel,
+            totalDays = totalDays,
+            remainingDays = remainingDays,
+            startsInDays = startsInDays,
+            validUntilFormatted = validUntilFormatted,
+            dailyRate = exp.amount / totalDays.toDouble(),
+            isExpired = isExpired
+        )
+    }
+
+    fun getPlanDateRangeEpochDays(plan: Plan): Pair<Long, Long> {
+        return if (plan.planType == PlanType.YEARLY) {
+            val start = toEpochDay(plan.targetYear, Calendar.JANUARY, 1)
+            val end = toEpochDay(plan.targetYear, Calendar.DECEMBER, 31)
+            start to end
+        } else {
+            val monthIdx = getMonthIndex(plan.targetMonth).let {
+                if (it in 0..11) it else Calendar.getInstance().get(Calendar.MONTH)
+            }
+            val days = getDaysInMonth(plan.targetMonth, plan.targetYear)
+            val start = toEpochDay(plan.targetYear, monthIdx, 1)
+            start to (start + days - 1)
+        }
+    }
+
+    fun getCurrentMonthRangeEpochDays(): Pair<Long, Long> {
+        val cal = Calendar.getInstance()
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH)
+        val days = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val start = toEpochDay(year, month, 1)
+        return start to (start + days - 1)
+    }
+
+    fun getExpenseShareInPlan(exp: ExpenseItem, plan: Plan): Double {
+        if (getExpenseCoverageEpochDays(exp) != null) {
+            val (pStart, pEnd) = getPlanDateRangeEpochDays(plan)
+            return getExpenseShareForRange(exp, pStart, pEnd)
+        }
+        return if (isExpenseInPlanPeriod(exp, plan)) exp.amount else 0.0
+    }
+
+    fun isExpenseInPlanPeriod(exp: ExpenseItem, plan: Plan): Boolean {
+        val cov = getExpenseCoverageEpochDays(exp)
+        if (cov != null) {
+            val (pStart, pEnd) = getPlanDateRangeEpochDays(plan)
+            return maxOf(cov.first, pStart) <= minOf(cov.second, pEnd)
         }
 
         // String matching fallback
@@ -381,21 +763,36 @@ object AppDataRepository {
         }
     }
 
+    private fun getExpenseShareInCurrentPeriod(exp: ExpenseItem): Double {
+        val plan = activePlan
+        if (plan != null && !isPlanForCurrentPeriod(plan)) {
+            return getExpenseShareInPlan(exp, plan)
+        }
+        val cov = getExpenseCoverageEpochDays(exp)
+        if (cov != null) {
+            val (mStart, mEnd) = getCurrentMonthRangeEpochDays()
+            return getExpenseShareForRange(exp, mStart, mEnd)
+        }
+        val dateLower = exp.date.lowercase(Locale.US)
+        val curMonthLower = currentMonthName.lowercase(Locale.US)
+        val shortMonth = curMonthLower.take(3)
+        val matches = dateLower.contains(curMonthLower) || dateLower.contains(shortMonth) ||
+                dateLower.contains("today") || dateLower.contains("yesterday") ||
+                !dateLower.contains("202")
+        return if (matches) exp.amount else 0.0
+    }
+
     val currentPeriodExpenses: List<ExpenseItem>
         get() {
-            val cal = Calendar.getInstance()
-            val curYear = cal.get(Calendar.YEAR)
-            val curMonth = cal.get(Calendar.MONTH)
             val plan = activePlan
             return if (plan != null && !isPlanForCurrentPeriod(plan)) {
                 expenses.filter { isExpenseInPlanPeriod(it, plan) }
             } else {
+                val (mStart, mEnd) = getCurrentMonthRangeEpochDays()
                 expenses.filter { exp ->
-                    val date = parseExpenseDate(exp.date)
-                    if (date != null) {
-                        val c = Calendar.getInstance()
-                        c.time = date
-                        c.get(Calendar.YEAR) == curYear && c.get(Calendar.MONTH) == curMonth
+                    val cov = getExpenseCoverageEpochDays(exp)
+                    if (cov != null) {
+                        maxOf(cov.first, mStart) <= minOf(cov.second, mEnd)
                     } else {
                         val dateLower = exp.date.lowercase(Locale.US)
                         val curMonthLower = currentMonthName.lowercase(Locale.US)
@@ -409,13 +806,19 @@ object AppDataRepository {
         }
 
     val currentPeriodEssentialsSpent: Double
-        get() = currentPeriodExpenses.filter { it.category == ExpenseCategory.ESSENTIALS }.sumOf { it.amount }
+        get() = expenses
+            .filter { it.category == ExpenseCategory.ESSENTIALS }
+            .sumOf { getExpenseShareInCurrentPeriod(it) }
 
     val currentPeriodDesiresSpent: Double
-        get() = currentPeriodExpenses.filter { it.category == ExpenseCategory.DESIRES }.sumOf { it.amount }
+        get() = expenses
+            .filter { it.category == ExpenseCategory.DESIRES }
+            .sumOf { getExpenseShareInCurrentPeriod(it) }
 
     val currentPeriodMiscellaneousSpent: Double
-        get() = currentPeriodExpenses.filter { it.category == ExpenseCategory.MISCELLANEOUS }.sumOf { it.amount }
+        get() = expenses
+            .filter { it.category == ExpenseCategory.MISCELLANEOUS }
+            .sumOf { getExpenseShareInCurrentPeriod(it) }
 
     val lifetimeTotalSpending: Double
         get() = expenses
@@ -423,47 +826,48 @@ object AppDataRepository {
             .sumOf { it.amount }
 
     val currentPeriodTotalSpending: Double
-        get() = currentPeriodExpenses
+        get() = expenses
             .filter { it.category != ExpenseCategory.INVESTMENTS }
-            .sumOf { it.amount }
+            .sumOf { getExpenseShareInCurrentPeriod(it) }
 
     val totalSpending: Double
         get() = activePlan?.let { getPlanTotalSpending(it.id) } ?: currentPeriodTotalSpending
 
     fun getPlanTotalSpending(planId: String): Double {
-        return getPlanExpenses(planId)
+        val plan = plans.firstOrNull { it.id == planId } ?: activePlan ?: return currentPeriodTotalSpending
+        return expenses
             .filter { it.category != ExpenseCategory.INVESTMENTS }
-            .sumOf { it.amount }
+            .sumOf { getExpenseShareInPlan(it, plan) }
     }
 
     val essentialsSpent: Double
-        get() = activePlan?.let { getPlanEssentialsSpent(it.id) }
-            ?: currentPeriodExpenses.filter { it.category == ExpenseCategory.ESSENTIALS }.sumOf { it.amount }
+        get() = activePlan?.let { getPlanEssentialsSpent(it.id) } ?: currentPeriodEssentialsSpent
 
     fun getPlanEssentialsSpent(planId: String): Double {
-        return getPlanExpenses(planId)
+        val plan = plans.firstOrNull { it.id == planId } ?: activePlan ?: return currentPeriodEssentialsSpent
+        return expenses
             .filter { it.category == ExpenseCategory.ESSENTIALS }
-            .sumOf { it.amount }
+            .sumOf { getExpenseShareInPlan(it, plan) }
     }
 
     val desiresSpent: Double
-        get() = activePlan?.let { getPlanDesiresSpent(it.id) }
-            ?: currentPeriodExpenses.filter { it.category == ExpenseCategory.DESIRES }.sumOf { it.amount }
+        get() = activePlan?.let { getPlanDesiresSpent(it.id) } ?: currentPeriodDesiresSpent
 
     fun getPlanDesiresSpent(planId: String): Double {
-        return getPlanExpenses(planId)
+        val plan = plans.firstOrNull { it.id == planId } ?: activePlan ?: return currentPeriodDesiresSpent
+        return expenses
             .filter { it.category == ExpenseCategory.DESIRES }
-            .sumOf { it.amount }
+            .sumOf { getExpenseShareInPlan(it, plan) }
     }
 
     val miscellaneousSpent: Double
-        get() = activePlan?.let { getPlanMiscellaneousSpent(it.id) }
-            ?: currentPeriodExpenses.filter { it.category == ExpenseCategory.MISCELLANEOUS }.sumOf { it.amount }
+        get() = activePlan?.let { getPlanMiscellaneousSpent(it.id) } ?: currentPeriodMiscellaneousSpent
 
     fun getPlanMiscellaneousSpent(planId: String): Double {
-        return getPlanExpenses(planId)
+        val plan = plans.firstOrNull { it.id == planId } ?: activePlan ?: return currentPeriodMiscellaneousSpent
+        return expenses
             .filter { it.category == ExpenseCategory.MISCELLANEOUS }
-            .sumOf { it.amount }
+            .sumOf { getExpenseShareInPlan(it, plan) }
     }
 
     val lifetimeEssentialsSpent: Double
@@ -480,9 +884,9 @@ object AppDataRepository {
 
     fun getPlanInvestmentsAllocated(planId: String): Double {
         val plan = plans.firstOrNull { it.id == planId } ?: return 0.0
-        val periodExpensesInv = getPlanExpenses(planId)
+        val periodExpensesInv = expenses
             .filter { it.category == ExpenseCategory.INVESTMENTS }
-            .sumOf { it.amount }
+            .sumOf { getExpenseShareInPlan(it, plan) }
         val periodInvestments = investments.filter { inv ->
             val date = parseExpenseDate(inv.startDate)
             if (date != null) {
@@ -519,56 +923,49 @@ object AppDataRepository {
         return plan.initialPurse / days
     }
 
-    // Total spent today from transactions in active plan period
+    // Total spent today from transactions in active plan period (amortized daily share for recurring items)
     val todaySpending: Double
         get() = activePlan?.let { getPlanTodaySpending(it.id) } ?: currentPeriodTodaySpending
 
     val currentPeriodTodaySpending: Double
-        get() {
-            val todayFormats = listOf(
-                SimpleDateFormat("MMM d, yyyy", Locale.US),
-                SimpleDateFormat("MMM dd, yyyy", Locale.US),
-                SimpleDateFormat("MMMM d, yyyy", Locale.US),
-                SimpleDateFormat("yyyy-MM-dd", Locale.US),
-                SimpleDateFormat("MM/dd/yyyy", Locale.US)
-            )
-            val todayDate = Date()
-            val todayStrings = todayFormats.map { it.format(todayDate) }
+        get() = getSpendingForDay(currentEpochDay())
 
-            return currentPeriodExpenses
-                .filter { exp ->
-                    exp.category != ExpenseCategory.INVESTMENTS &&
-                    todayStrings.any { it.equals(exp.date.trim(), ignoreCase = true) }
-                }
-                .sumOf { it.amount }
+    fun getSpendingForDay(dayEpoch: Long, plan: Plan? = null): Double {
+        if (plan != null) {
+            val (pStart, pEnd) = getPlanDateRangeEpochDays(plan)
+            if (dayEpoch !in pStart..pEnd) return 0.0
         }
+        val targetDate = Date(dayEpoch * MILLIS_PER_DAY)
+        val utcFmt = SimpleDateFormat("MMM d, yyyy", Locale.US).apply { timeZone = utcTimeZone }
+        val targetStr = utcFmt.format(targetDate)
 
-    fun getPlanTodaySpending(planId: String): Double {
-        val todayFormats = listOf(
-            SimpleDateFormat("MMM d, yyyy", Locale.US),
-            SimpleDateFormat("MMM dd, yyyy", Locale.US),
-            SimpleDateFormat("MMMM d, yyyy", Locale.US),
-            SimpleDateFormat("yyyy-MM-dd", Locale.US),
-            SimpleDateFormat("MM/dd/yyyy", Locale.US)
-        )
-        val todayDate = Date()
-        val todayStrings = todayFormats.map { it.format(todayDate) }
-
-        return getPlanExpenses(planId)
-            .filter { exp ->
-                exp.category != ExpenseCategory.INVESTMENTS &&
-                todayStrings.any { it.equals(exp.date.trim(), ignoreCase = true) }
+        return expenses
+            .filter { it.category != ExpenseCategory.INVESTMENTS }
+            .sumOf { exp ->
+                if (getExpenseCoverageEpochDays(exp) != null) {
+                    getExpenseShareForRange(exp, dayEpoch, dayEpoch)
+                } else if (exp.date.trim().equals(targetStr, ignoreCase = true) ||
+                    exp.date.trim().equals("today", ignoreCase = true)
+                ) {
+                    exp.amount
+                } else {
+                    0.0
+                }
             }
-            .sumOf { it.amount }
+    }
+
+    fun getPlanTodaySpending(planId: String, referenceDay: Long = currentEpochDay()): Double {
+        val plan = plans.firstOrNull { it.id == planId } ?: return currentPeriodTodaySpending
+        return getSpendingForDay(referenceDay, plan)
     }
 
     // Daily budget balance: allocated daily budget minus today's spending.
     // If spending exceeds allocated daily budget, returns negative value.
-    fun getPlanDailyBalance(planId: String): Double {
+    fun getPlanDailyBalance(planId: String, referenceDay: Long = currentEpochDay()): Double {
         val plan = plans.firstOrNull { it.id == planId } ?: return 0.0
         if (plan.initialPurse <= 0.0) return 0.0
         val dailyAllocated = getPlanDailyBudget(planId)
-        return dailyAllocated - getPlanTodaySpending(planId)
+        return dailyAllocated - getPlanTodaySpending(planId, referenceDay)
     }
 
     // Remaining daily allowance based on remaining purse and remaining days
@@ -621,7 +1018,10 @@ object AppDataRepository {
             plans.clear()
             expenses.clear()
             investments.clear()
-            pendingExtractedTransactions.clear()
+            synchronized(pendingLock) {
+                pendingTransactionsCache.clear()
+            }
+            syncPendingStateList()
             monthlyBudget = null
             userName = "User"
             selectedCurrency = SupportedCurrencies.defaultCurrency
@@ -672,10 +1072,13 @@ object AppDataRepository {
     fun reloadPendingTransactions() {
         val db = dbHelper ?: return
         val loadedList = db.loadAllPendingTransactions()
-        if (pendingExtractedTransactions != loadedList) {
-            pendingExtractedTransactions.clear()
-            pendingExtractedTransactions.addAll(loadedList)
+        synchronized(pendingLock) {
+            if (pendingTransactionsCache != loadedList) {
+                pendingTransactionsCache.clear()
+                pendingTransactionsCache.addAll(loadedList)
+            }
         }
+        syncPendingStateList()
     }
 
     // Persist full repository state atomically to encrypted SQLite
@@ -694,7 +1097,8 @@ object AppDataRepository {
         db.replaceAllPlans(plans.toList())
         db.replaceAllExpenses(expenses.toList())
         db.replaceAllInvestments(investments.toList())
-        db.replaceAllPendingTransactions(pendingExtractedTransactions.toList())
+        val pendingSnapshot = synchronized(pendingLock) { pendingTransactionsCache.toList() }
+        db.replaceAllPendingTransactions(pendingSnapshot)
     }
 
     data class BackupSummary(
@@ -772,6 +1176,9 @@ object AppDataRepository {
             obj.put("paymentMethod", exp.paymentMethod)
             obj.put("planId", exp.planId)
             obj.put("timestamp", exp.timestamp)
+            obj.put("billingCycle", exp.billingCycle.name)
+            obj.put("coverageDays", exp.coverageDays)
+            obj.put("validUntil", exp.validUntil)
             expensesArray.put(obj)
         }
         root.put("expenses", expensesArray)
@@ -818,6 +1225,9 @@ object AppDataRepository {
             obj.put("isNotificationSent", item.isNotificationSent)
             obj.put("notificationTimestamp", item.notificationTimestamp)
             obj.put("timestamp", item.timestamp)
+            obj.put("billingCycle", item.billingCycle.name)
+            obj.put("coverageDays", item.coverageDays)
+            obj.put("validUntil", item.validUntil)
             pendingArray.put(obj)
         }
         root.put("pendingExtractedTransactions", pendingArray)
@@ -892,6 +1302,11 @@ object AppDataRepository {
                     } catch (e: Exception) {
                         ExpenseCategory.ESSENTIALS
                     }
+                    val cycle = try {
+                        BillingCycle.valueOf(obj.optString("billingCycle", BillingCycle.ONE_TIME.name))
+                    } catch (_: Exception) {
+                        BillingCycle.ONE_TIME
+                    }
                     restoredExpenses.add(
                         ExpenseItem(
                             id = obj.optString("id", "exp_${System.currentTimeMillis()}_$i"),
@@ -903,7 +1318,10 @@ object AppDataRepository {
                             note = obj.optString("note", ""),
                             paymentMethod = obj.optString("paymentMethod", "Debit card"),
                             planId = obj.optString("planId", ""),
-                            timestamp = obj.optString("timestamp", "")
+                            timestamp = obj.optString("timestamp", ""),
+                            billingCycle = cycle,
+                            coverageDays = obj.optInt("coverageDays", 1).coerceAtLeast(1),
+                            validUntil = obj.optString("validUntil", "")
                         )
                     )
                 }
@@ -963,6 +1381,11 @@ object AppDataRepository {
                     } catch (e: Exception) {
                         ExtractionSource.SMS
                     }
+                    val cycle = try {
+                        BillingCycle.valueOf(obj.optString("billingCycle", BillingCycle.ONE_TIME.name))
+                    } catch (_: Exception) {
+                        BillingCycle.ONE_TIME
+                    }
                     restoredPending.add(
                         ExtractedTransaction(
                             id = obj.optString("id", "ext_${System.currentTimeMillis()}_$i"),
@@ -983,12 +1406,18 @@ object AppDataRepository {
                             isVerified = obj.optBoolean("isVerified", false),
                             isNotificationSent = obj.optBoolean("isNotificationSent", false),
                             notificationTimestamp = obj.optLong("notificationTimestamp", 0L),
-                            timestamp = obj.optString("timestamp", "")
+                            timestamp = obj.optString("timestamp", ""),
+                            billingCycle = cycle,
+                            coverageDays = obj.optInt("coverageDays", 1).coerceAtLeast(1),
+                            validUntil = obj.optString("validUntil", "")
                         )
                     )
                 }
-                pendingExtractedTransactions.clear()
-                pendingExtractedTransactions.addAll(restoredPending)
+                synchronized(pendingLock) {
+                    pendingTransactionsCache.clear()
+                    pendingTransactionsCache.addAll(restoredPending)
+                }
+                syncPendingStateList()
             }
 
             // Save all to local preferences
@@ -1017,9 +1446,17 @@ object AppDataRepository {
         merchant: String,
         note: String,
         paymentMethod: String,
-        timestamp: String = SimpleDateFormat("h:mm a", Locale.US).format(Date())
+        timestamp: String = SimpleDateFormat("h:mm a", Locale.US).format(Date()),
+        billingCycle: BillingCycle = BillingCycle.ONE_TIME,
+        coverageDays: Int = 1,
+        validUntil: String = ""
     ) {
         val currentPlanId = activePlan?.id ?: ""
+        val (resolvedDays, resolvedValidUntil) = if (billingCycle == BillingCycle.ONE_TIME && coverageDays <= 1) {
+            1 to ""
+        } else {
+            computeCoverageEndAndDays(date, billingCycle, coverageDays, validUntil)
+        }
         val newExpense = ExpenseItem(
             id = "exp_${System.currentTimeMillis()}",
             category = category,
@@ -1030,7 +1467,10 @@ object AppDataRepository {
             note = note,
             paymentMethod = paymentMethod,
             planId = currentPlanId,
-            timestamp = timestamp
+            timestamp = timestamp,
+            billingCycle = billingCycle,
+            coverageDays = resolvedDays,
+            validUntil = resolvedValidUntil
         )
         expenses.add(0, newExpense)
         dbHelper?.insertExpenseAtTop(newExpense)
@@ -1058,11 +1498,22 @@ object AppDataRepository {
         merchant: String,
         note: String,
         paymentMethod: String,
-        timestamp: String? = null
+        timestamp: String? = null,
+        billingCycle: BillingCycle? = null,
+        coverageDays: Int? = null,
+        validUntil: String? = null
     ) {
         val index = expenses.indexOfFirst { it.id == id }
         if (index != -1) {
             val old = expenses[index]
+            val targetCycle = billingCycle ?: old.billingCycle
+            val rawDays = coverageDays ?: old.coverageDays
+            val rawValidUntil = validUntil ?: old.validUntil
+            val (resolvedDays, resolvedValidUntil) = if (targetCycle == BillingCycle.ONE_TIME && rawDays <= 1) {
+                1 to ""
+            } else {
+                computeCoverageEndAndDays(date, targetCycle, rawDays, rawValidUntil)
+            }
             val updated = old.copy(
                 category = category,
                 subcategory = subcategory,
@@ -1071,7 +1522,10 @@ object AppDataRepository {
                 merchant = merchant,
                 note = note,
                 paymentMethod = paymentMethod,
-                timestamp = timestamp ?: old.timestamp
+                timestamp = timestamp ?: old.timestamp,
+                billingCycle = targetCycle,
+                coverageDays = resolvedDays,
+                validUntil = resolvedValidUntil
             )
             expenses[index] = updated
             dbHelper?.updateExpense(updated)
@@ -1352,7 +1806,40 @@ object AppDataRepository {
             }
     }
 
-    // Analytics: Dynamic Weekly Spending (Mon to Sun) with Essentials, Desires, Misc, and Investments
+    private fun epochDayToWeekdayLabel(epochDay: Long): String {
+        val utc = Calendar.getInstance(utcTimeZone).apply {
+            timeInMillis = epochDay * MILLIS_PER_DAY
+        }
+        return when (utc.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> "Mon"
+            Calendar.TUESDAY -> "Tue"
+            Calendar.WEDNESDAY -> "Wed"
+            Calendar.THURSDAY -> "Thu"
+            Calendar.FRIDAY -> "Fri"
+            Calendar.SATURDAY -> "Sat"
+            Calendar.SUNDAY -> "Sun"
+            else -> "Mon"
+        }
+    }
+
+    private fun addToCategoryDayMap(
+        category: ExpenseCategory,
+        dayKey: String,
+        amount: Double,
+        essentialsMap: MutableMap<String, Double>,
+        desiresMap: MutableMap<String, Double>,
+        miscMap: MutableMap<String, Double>,
+        invMap: MutableMap<String, Double>
+    ) {
+        when (category) {
+            ExpenseCategory.ESSENTIALS -> essentialsMap[dayKey] = (essentialsMap[dayKey] ?: 0.0) + amount
+            ExpenseCategory.DESIRES -> desiresMap[dayKey] = (desiresMap[dayKey] ?: 0.0) + amount
+            ExpenseCategory.MISCELLANEOUS -> miscMap[dayKey] = (miscMap[dayKey] ?: 0.0) + amount
+            ExpenseCategory.INVESTMENTS -> invMap[dayKey] = (invMap[dayKey] ?: 0.0) + amount
+        }
+    }
+
+    // Analytics: Dynamic Weekly Spending (Mon to Sun) with amortized distribution across covered days
     fun getWeeklySpending(): List<DaySpending> {
         val dayLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
         val essentialsMap = mutableMapOf<String, Double>()
@@ -1369,38 +1856,37 @@ object AppDataRepository {
 
         val cal = Calendar.getInstance()
         for (exp in expenses) {
-            var matchedDay: String? = null
-            val date = parseExpenseDate(exp.date)
-            if (date != null) {
-                cal.time = date
-                matchedDay = when (cal.get(Calendar.DAY_OF_WEEK)) {
-                    Calendar.MONDAY -> "Mon"
-                    Calendar.TUESDAY -> "Tue"
-                    Calendar.WEDNESDAY -> "Wed"
-                    Calendar.THURSDAY -> "Thu"
-                    Calendar.FRIDAY -> "Fri"
-                    Calendar.SATURDAY -> "Sat"
-                    Calendar.SUNDAY -> "Sun"
-                    else -> null
+            val cov = getExpenseCoverageEpochDays(exp)
+            if (cov != null) {
+                val totalDays = (cov.second - cov.first + 1).coerceAtLeast(1L)
+                if (totalDays == 1L) {
+                    val dayKey = epochDayToWeekdayLabel(cov.first)
+                    addToCategoryDayMap(exp.category, dayKey, exp.amount, essentialsMap, desiresMap, miscMap, invMap)
+                } else {
+                    val dailyRate = exp.amount / totalDays.toDouble()
+                    val fullWeeks = totalDays / 7L
+                    val remainder = (totalDays % 7L).toInt()
+                    if (fullWeeks > 0L) {
+                        val weekContribution = dailyRate * fullWeeks.toDouble()
+                        for (label in dayLabels) {
+                            addToCategoryDayMap(exp.category, label, weekContribution, essentialsMap, desiresMap, miscMap, invMap)
+                        }
+                    }
+                    for (offset in 0 until remainder) {
+                        val dayKey = epochDayToWeekdayLabel(cov.first + offset)
+                        addToCategoryDayMap(exp.category, dayKey, dailyRate, essentialsMap, desiresMap, miscMap, invMap)
+                    }
                 }
-            }
-
-            if (matchedDay == null) {
+            } else {
+                var matchedDay: String? = null
                 for (day in dayLabels) {
                     if (exp.date.contains(day, ignoreCase = true)) {
                         matchedDay = day
                         break
                     }
                 }
-            }
-
-            val dayKey = matchedDay ?: "Mon"
-
-            when (exp.category) {
-                ExpenseCategory.ESSENTIALS -> essentialsMap[dayKey] = (essentialsMap[dayKey] ?: 0.0) + exp.amount
-                ExpenseCategory.DESIRES -> desiresMap[dayKey] = (desiresMap[dayKey] ?: 0.0) + exp.amount
-                ExpenseCategory.MISCELLANEOUS -> miscMap[dayKey] = (miscMap[dayKey] ?: 0.0) + exp.amount
-                ExpenseCategory.INVESTMENTS -> invMap[dayKey] = (invMap[dayKey] ?: 0.0) + exp.amount
+                val dayKey = matchedDay ?: "Mon"
+                addToCategoryDayMap(exp.category, dayKey, exp.amount, essentialsMap, desiresMap, miscMap, invMap)
             }
         }
 
@@ -1433,30 +1919,60 @@ object AppDataRepository {
         }
     }
 
-    // Analytics: Dynamic Yearly Spending by Quarter (Q1-Q4) with Consumer Spending & Investments
+    // Analytics: Dynamic Yearly Spending by Quarter (Q1-Q4) with amortized distribution across covered quarters
     fun getYearlySpending(): List<QuarterSpending> {
         val quarters = listOf("Jan-Mar", "Apr-Jun", "Jul-Sep", "Oct-Dec")
         val quarterSpent = mutableMapOf("Jan-Mar" to 0.0, "Apr-Jun" to 0.0, "Jul-Sep" to 0.0, "Oct-Dec" to 0.0)
         val quarterInv = mutableMapOf("Jan-Mar" to 0.0, "Apr-Jun" to 0.0, "Jul-Sep" to 0.0, "Oct-Dec" to 0.0)
 
         val cal = Calendar.getInstance()
+        val utcCal = Calendar.getInstance(utcTimeZone)
         for (exp in expenses) {
-            var qKey = "Oct-Dec"
-            val date = parseExpenseDate(exp.date)
-            if (date != null) {
-                cal.time = date
-                val month = cal.get(Calendar.MONTH)
-                qKey = when (month) {
-                    in 0..2 -> "Jan-Mar"
-                    in 3..5 -> "Apr-Jun"
-                    in 6..8 -> "Jul-Sep"
-                    else -> "Oct-Dec"
+            val cov = getExpenseCoverageEpochDays(exp)
+            if (cov != null) {
+                if (cov.first == cov.second) {
+                    utcCal.timeInMillis = cov.first * MILLIS_PER_DAY
+                    val month = utcCal.get(Calendar.MONTH)
+                    val qKey = when (month) {
+                        in 0..2 -> "Jan-Mar"
+                        in 3..5 -> "Apr-Jun"
+                        in 6..8 -> "Jul-Sep"
+                        else -> "Oct-Dec"
+                    }
+                    if (exp.category == ExpenseCategory.INVESTMENTS) {
+                        quarterInv[qKey] = (quarterInv[qKey] ?: 0.0) + exp.amount
+                    } else {
+                        quarterSpent[qKey] = (quarterSpent[qKey] ?: 0.0) + exp.amount
+                    }
+                } else {
+                    utcCal.timeInMillis = cov.first * MILLIS_PER_DAY
+                    val startYear = utcCal.get(Calendar.YEAR)
+                    utcCal.timeInMillis = cov.second * MILLIS_PER_DAY
+                    val endYear = minOf(utcCal.get(Calendar.YEAR), startYear + 50)
+                    val targetMap = if (exp.category == ExpenseCategory.INVESTMENTS) quarterInv else quarterSpent
+
+                    for (y in startYear..endYear) {
+                        val qRanges = listOf(
+                            "Jan-Mar" to (toEpochDay(y, Calendar.JANUARY, 1) to toEpochDay(y, Calendar.MARCH, 31)),
+                            "Apr-Jun" to (toEpochDay(y, Calendar.APRIL, 1) to toEpochDay(y, Calendar.JUNE, 30)),
+                            "Jul-Sep" to (toEpochDay(y, Calendar.JULY, 1) to toEpochDay(y, Calendar.SEPTEMBER, 30)),
+                            "Oct-Dec" to (toEpochDay(y, Calendar.OCTOBER, 1) to toEpochDay(y, Calendar.DECEMBER, 31))
+                        )
+                        for ((qKey, qRange) in qRanges) {
+                            val share = getExpenseShareForRange(exp, qRange.first, qRange.second)
+                            if (share > 0.0) {
+                                targetMap[qKey] = (targetMap[qKey] ?: 0.0) + share
+                            }
+                        }
+                    }
                 }
-            }
-            if (exp.category == ExpenseCategory.INVESTMENTS) {
-                quarterInv[qKey] = (quarterInv[qKey] ?: 0.0) + exp.amount
             } else {
-                quarterSpent[qKey] = (quarterSpent[qKey] ?: 0.0) + exp.amount
+                val qKey = "Oct-Dec"
+                if (exp.category == ExpenseCategory.INVESTMENTS) {
+                    quarterInv[qKey] = (quarterInv[qKey] ?: 0.0) + exp.amount
+                } else {
+                    quarterSpent[qKey] = (quarterSpent[qKey] ?: 0.0) + exp.amount
+                }
             }
         }
 
@@ -1532,7 +2048,7 @@ object AppDataRepository {
         return map.entries.sortedByDescending { it.value }.map { it.key to it.value }
     }
 
-    // Analytics: Period-filtered Expenses (Daily, Monthly, Yearly)
+    // Analytics: Period-filtered Expenses (Daily, Monthly, Yearly) with amortized period shares
     fun getPeriodExpenses(
         timeframe: AnalyticsTimeframe,
         dayOffset: Int = 0,
@@ -1543,19 +2059,16 @@ object AppDataRepository {
         when (timeframe) {
             AnalyticsTimeframe.DAILY -> {
                 targetCal.add(Calendar.DAY_OF_YEAR, dayOffset)
-                val targetYear = targetCal.get(Calendar.YEAR)
-                val targetDayOfYear = targetCal.get(Calendar.DAY_OF_YEAR)
+                val targetDay = toEpochDay(targetCal.time)
                 val dayFormat = SimpleDateFormat("MMM d, yyyy", Locale.US)
                 val dayStr = dayFormat.format(targetCal.time)
 
-                return expenses.filter { exp ->
-                    val date = parseExpenseDate(exp.date)
-                    if (date != null) {
-                        val c = Calendar.getInstance()
-                        c.time = date
-                        c.get(Calendar.YEAR) == targetYear && c.get(Calendar.DAY_OF_YEAR) == targetDayOfYear
+                return expenses.mapNotNull { exp ->
+                    if (getExpenseCoverageEpochDays(exp) != null) {
+                        val share = getExpenseShareForRange(exp, targetDay, targetDay)
+                        if (share > 0.0) exp.copy(amount = share) else null
                     } else {
-                        exp.date.contains(dayStr, ignoreCase = true)
+                        if (exp.date.contains(dayStr, ignoreCase = true)) exp else null
                     }
                 }
             }
@@ -1563,34 +2076,36 @@ object AppDataRepository {
                 targetCal.add(Calendar.MONTH, monthOffset)
                 val targetYear = targetCal.get(Calendar.YEAR)
                 val targetMonth = targetCal.get(Calendar.MONTH)
+                val daysInMonth = targetCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+                val monthStart = toEpochDay(targetYear, targetMonth, 1)
+                val monthEnd = monthStart + daysInMonth - 1
                 val monthName = SimpleDateFormat("MMMM", Locale.US).format(targetCal.time)
                 val shortMonth = SimpleDateFormat("MMM", Locale.US).format(targetCal.time)
 
-                return expenses.filter { exp ->
-                    val date = parseExpenseDate(exp.date)
-                    if (date != null) {
-                        val c = Calendar.getInstance()
-                        c.time = date
-                        c.get(Calendar.YEAR) == targetYear && c.get(Calendar.MONTH) == targetMonth
+                return expenses.mapNotNull { exp ->
+                    if (getExpenseCoverageEpochDays(exp) != null) {
+                        val share = getExpenseShareForRange(exp, monthStart, monthEnd)
+                        if (share > 0.0) exp.copy(amount = share) else null
                     } else {
                         val lower = exp.date.lowercase(Locale.US)
-                        lower.contains(targetYear.toString()) &&
+                        val matches = lower.contains(targetYear.toString()) &&
                                 (lower.contains(monthName.lowercase(Locale.US)) || lower.contains(shortMonth.lowercase(Locale.US)))
+                        if (matches) exp else null
                     }
                 }
             }
             AnalyticsTimeframe.YEARLY -> {
                 targetCal.add(Calendar.YEAR, yearOffset)
                 val targetYear = targetCal.get(Calendar.YEAR)
+                val yearStart = toEpochDay(targetYear, Calendar.JANUARY, 1)
+                val yearEnd = toEpochDay(targetYear, Calendar.DECEMBER, 31)
 
-                return expenses.filter { exp ->
-                    val date = parseExpenseDate(exp.date)
-                    if (date != null) {
-                        val c = Calendar.getInstance()
-                        c.time = date
-                        c.get(Calendar.YEAR) == targetYear
+                return expenses.mapNotNull { exp ->
+                    if (getExpenseCoverageEpochDays(exp) != null) {
+                        val share = getExpenseShareForRange(exp, yearStart, yearEnd)
+                        if (share > 0.0) exp.copy(amount = share) else null
                     } else {
-                        exp.date.contains(targetYear.toString())
+                        if (exp.date.contains(targetYear.toString())) exp else null
                     }
                 }
             }

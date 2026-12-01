@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.BillingCycle
 import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.data.ExpenseItem
 import com.example.mlogger.data.ExtractedTransaction
@@ -64,6 +65,8 @@ import com.example.mlogger.ui.theme.DividerColor
 import com.example.mlogger.ui.theme.InputBorder
 import com.example.mlogger.ui.theme.InputBorderFocused
 import com.example.mlogger.ui.theme.InputBackground
+import com.example.mlogger.ui.theme.PopupCardSelectedBackground
+import com.example.mlogger.ui.theme.PopupCardSelectedBorder
 import com.example.mlogger.ui.theme.TextMuted
 import com.example.mlogger.ui.theme.TextSecondary
 import com.example.mlogger.ui.theme.TextWhite
@@ -133,6 +136,46 @@ fun AddExpenseModal(
     }
     var noteText by remember(editKey) {
         mutableStateOf(expenseToEdit?.note ?: extractedTransactionToEdit?.note ?: "")
+    }
+    var selectedBillingCycle by remember(editKey) {
+        mutableStateOf(
+            expenseToEdit?.billingCycle
+                ?: extractedTransactionToEdit?.billingCycle
+                ?: BillingCycle.ONE_TIME
+        )
+    }
+    var customDaysText by remember(editKey) {
+        val existingDays = expenseToEdit?.coverageDays ?: extractedTransactionToEdit?.coverageDays ?: 1
+        mutableStateOf(if (existingDays > 1) existingDays.toString() else "30")
+    }
+    var customValidUntil by remember(editKey) {
+        val initialValidUntil = expenseToEdit?.validUntil?.takeIf { it.isNotBlank() }
+            ?: extractedTransactionToEdit?.validUntil?.takeIf { it.isNotBlank() }
+            ?: AppDataRepository.computeCoverageEndAndDays(
+                selectedDate,
+                BillingCycle.CUSTOM,
+                customDays = 30
+            ).second
+        mutableStateOf(initialValidUntil)
+    }
+
+    val parsedCustomDays = (customDaysText.trim().toIntOrNull() ?: 1).coerceAtLeast(1)
+    val (effectiveCoverageDays, effectiveValidUntil) = remember(
+        selectedDate,
+        selectedBillingCycle,
+        parsedCustomDays,
+        customValidUntil
+    ) {
+        if (selectedBillingCycle == BillingCycle.ONE_TIME) {
+            1 to ""
+        } else {
+            AppDataRepository.computeCoverageEndAndDays(
+                startDateStr = selectedDate,
+                billingCycle = selectedBillingCycle,
+                customDays = parsedCustomDays,
+                customValidUntil = customValidUntil
+            )
+        }
     }
 
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
@@ -349,7 +392,16 @@ fun AddExpenseModal(
             ) {
                 DatePickerInputField(
                     selectedDate = selectedDate,
-                    onDateSelected = { selectedDate = it },
+                    onDateSelected = { newDate ->
+                        selectedDate = newDate
+                        if (selectedBillingCycle == BillingCycle.CUSTOM) {
+                            customValidUntil = AppDataRepository.computeCoverageEndAndDays(
+                                startDateStr = newDate,
+                                billingCycle = BillingCycle.CUSTOM,
+                                customDays = parsedCustomDays
+                            ).second
+                        }
+                    },
                     label = "Date",
                     placeholder = todayStr,
                     modifier = Modifier.weight(1f)
@@ -362,6 +414,157 @@ fun AddExpenseModal(
                     placeholder = nowTimeStr,
                     modifier = Modifier.weight(0.9f)
                 )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Expense Duration / Amortization Selector
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Expense duration",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BillingCycle.entries.forEach { cycle ->
+                        val isSelected = selectedBillingCycle == cycle
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) PopupCardSelectedBackground else InputBackground
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) PopupCardSelectedBorder else CardBorder,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    selectedBillingCycle = cycle
+                                    if (cycle == BillingCycle.CUSTOM) {
+                                        val days = (customDaysText.trim().toIntOrNull() ?: 30).coerceAtLeast(2)
+                                        customDaysText = days.toString()
+                                        customValidUntil = AppDataRepository.computeCoverageEndAndDays(
+                                            startDateStr = selectedDate,
+                                            billingCycle = BillingCycle.CUSTOM,
+                                            customDays = days
+                                        ).second
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = cycle.displayName,
+                                color = if (isSelected) TextWhite else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (selectedBillingCycle == BillingCycle.CUSTOM) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        StyledInputField(
+                            value = customDaysText,
+                            onValueChange = { input ->
+                                if (input.isEmpty() || input.all { it.isDigit() }) {
+                                    customDaysText = input.take(4)
+                                    val days = input.toIntOrNull()
+                                    if (days != null && days >= 1) {
+                                        customValidUntil = AppDataRepository.computeCoverageEndAndDays(
+                                            startDateStr = selectedDate,
+                                            billingCycle = BillingCycle.CUSTOM,
+                                            customDays = days
+                                        ).second
+                                    }
+                                }
+                            },
+                            label = "Duration (days)",
+                            placeholder = "30",
+                            trailingText = "days",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(0.85f)
+                        )
+
+                        DatePickerInputField(
+                            selectedDate = customValidUntil,
+                            onDateSelected = { pickedEnd ->
+                                customValidUntil = pickedEnd
+                                val (days, formattedEnd) = AppDataRepository.computeCoverageEndAndDays(
+                                    startDateStr = selectedDate,
+                                    billingCycle = BillingCycle.CUSTOM,
+                                    customDays = 1,
+                                    customValidUntil = pickedEnd
+                                )
+                                customDaysText = days.toString()
+                                if (formattedEnd.isNotBlank()) customValidUntil = formattedEnd
+                            },
+                            label = "Valid until",
+                            placeholder = selectedDate,
+                            modifier = Modifier.weight(1.15f)
+                        )
+                    }
+                }
+
+                if (selectedBillingCycle != BillingCycle.ONE_TIME) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val parsedAmountPreview = amountText
+                        .replace(AppDataRepository.currencySymbol, "")
+                        .replace("$", "")
+                        .replace("₹", "")
+                        .replace(",", "")
+                        .trim()
+                        .toDoubleOrNull() ?: 0.0
+                    val dailySharePreview = if (effectiveCoverageDays > 0) {
+                        parsedAmountPreview / effectiveCoverageDays.toDouble()
+                    } else 0.0
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardBackgroundHighlight)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%.2f", dailySharePreview)} / day",
+                                color = AccentCyan,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$effectiveCoverageDays days coverage",
+                                color = TextWhite,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Valid ${selectedDate.ifBlank { todayStr }} → $effectiveValidUntil • Deducted smoothly per day & month",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -422,18 +625,38 @@ fun AddExpenseModal(
                             .trim()
                         val parsed = cleanAmount.toDoubleOrNull()
                         if (parsed != null && parsed > 0.0) {
+                            val finalDate = selectedDate.ifBlank { todayStr }
+                            val (saveDays, saveValidUntil) = if (selectedBillingCycle == BillingCycle.ONE_TIME) {
+                                1 to ""
+                            } else {
+                                AppDataRepository.computeCoverageEndAndDays(
+                                    startDateStr = finalDate,
+                                    billingCycle = selectedBillingCycle,
+                                    customDays = effectiveCoverageDays,
+                                    customValidUntil = effectiveValidUntil
+                                )
+                            }
+                            val saveCycle = if (saveDays <= 1 && selectedBillingCycle == BillingCycle.CUSTOM) {
+                                BillingCycle.ONE_TIME
+                            } else {
+                                selectedBillingCycle
+                            }
+
                             if (extractedTransactionToEdit != null) {
                                 val updated = extractedTransactionToEdit.copy(
                                     amount = parsed,
                                     category = selectedCategory,
                                     subcategory = selectedSubcategory,
-                                    date = selectedDate.ifBlank { todayStr },
+                                    date = finalDate,
                                     merchant = "",
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod,
                                     isVerified = true,
                                     isDuplicate = false,
-                                    timestamp = selectedTime.ifBlank { nowTimeStr }
+                                    timestamp = selectedTime.ifBlank { nowTimeStr },
+                                    billingCycle = saveCycle,
+                                    coverageDays = saveDays,
+                                    validUntil = saveValidUntil
                                 )
                                 onSaveExtracted?.invoke(updated)
                             } else if (expenseToEdit != null) {
@@ -442,22 +665,28 @@ fun AddExpenseModal(
                                     category = selectedCategory,
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
-                                    date = selectedDate.ifBlank { todayStr },
+                                    date = finalDate,
                                     merchant = "",
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod,
-                                    timestamp = selectedTime
+                                    timestamp = selectedTime,
+                                    billingCycle = saveCycle,
+                                    coverageDays = saveDays,
+                                    validUntil = saveValidUntil
                                 )
                             } else {
                                 AppDataRepository.addExpense(
                                     category = selectedCategory,
                                     subcategory = selectedSubcategory,
                                     amount = parsed,
-                                    date = selectedDate.ifBlank { todayStr },
+                                    date = finalDate,
                                     merchant = "",
                                     note = noteText.trim(),
                                     paymentMethod = selectedPaymentMethod,
-                                    timestamp = selectedTime.ifBlank { nowTimeStr }
+                                    timestamp = selectedTime.ifBlank { nowTimeStr },
+                                    billingCycle = saveCycle,
+                                    coverageDays = saveDays,
+                                    validUntil = saveValidUntil
                                 )
                             }
                             onDismissRequest()
@@ -471,7 +700,10 @@ fun AddExpenseModal(
 
             // Footer note
             Text(
-                text = "Counts towards spending and analytics immediately upon saving.",
+                text = if (selectedBillingCycle == BillingCycle.ONE_TIME)
+                    "Counts towards spending and analytics immediately upon saving."
+                else
+                    "Logged as a single transaction and spread across its coverage duration in budgets and analytics.",
                 color = TextMuted,
                 fontSize = 11.sp,
                 lineHeight = 15.sp,

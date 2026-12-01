@@ -592,16 +592,57 @@ fun TransactionItemCard(
                             fontSize = 11.sp
                         )
                     }
+
+                    val validityInfo = AppDataRepository.getExpenseValidityInfo(item)
+                    if (validityInfo != null) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        val validityText = when {
+                            validityInfo.isExpired -> "${validityInfo.cycleLabel} • Expired (${validityInfo.validUntilFormatted})"
+                            validityInfo.startsInDays > 0 -> "${validityInfo.cycleLabel} • Starts in ${validityInfo.startsInDays}d • Until ${validityInfo.validUntilFormatted}"
+                            validityInfo.remainingDays == 1 -> "${validityInfo.cycleLabel} • Ends today (${validityInfo.validUntilFormatted})"
+                            else -> "${validityInfo.cycleLabel} • ${validityInfo.remainingDays}d left • Until ${validityInfo.validUntilFormatted}"
+                        }
+                        val badgeColor = when {
+                            validityInfo.isExpired -> TextMuted
+                            validityInfo.remainingDays <= 5 -> AccentOrange
+                            else -> AccentCyan
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CardBackgroundHighlight)
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = validityText,
+                                color = badgeColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
 
-            // Right side: Clean amount display (no separate physical edit/delete button!)
-            Text(
-                text = "$currencySymbol ${String.format(Locale.US, "%.2f", item.amount)}",
-                color = TextWhite,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
+            // Right side: Total paid amount + amortized daily rate when applicable
+            val dailyRate = if (item.isAmortized) AppDataRepository.getExpenseDailyRate(item) else null
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "$currencySymbol ${String.format(Locale.US, "%.2f", item.amount)}",
+                    color = TextWhite,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (dailyRate != null) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "$currencySymbol${String.format(Locale.US, "%.2f", dailyRate)}/day",
+                        color = AccentCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
     }
 }

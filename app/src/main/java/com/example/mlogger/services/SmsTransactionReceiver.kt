@@ -14,23 +14,42 @@ class SmsTransactionReceiver : BroadcastReceiver() {
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
         if (messages.isEmpty()) return
 
-        // Make sure AppDataRepository has context
-        AppDataRepository.initialize(context.applicationContext)
+        // Combine multipart SMS PDU segments per originating sender before leaving onReceive
+        val groupedMessages = messages
+            .groupBy { it.displayOriginatingAddress ?: "Bank" }
+            .mapNotNull { (sender, segments) ->
+                val fullBody = segments.mapNotNull { it.displayMessageBody }.joinToString("")
+                if (fullBody.isBlank()) null
+                else {
+                    val timestampMillis = segments.firstOrNull()?.timestampMillis?.takeIf { it > 0L }
+                    Triple(sender, fullBody, timestampMillis)
+                }
+            }
 
-        // Combine multipart SMS PDU segments per originating sender before parsing
-        val groupedBySender = messages.groupBy { it.displayOriginatingAddress ?: "Bank" }
-        for ((sender, segments) in groupedBySender) {
-            val fullBody = segments.mapNotNull { it.displayMessageBody }.joinToString("")
-            if (fullBody.isBlank()) continue
-            val timestampMillis = segments.firstOrNull()?.timestampMillis?.takeIf { it > 0L }
+        if (groupedMessages.isEmpty()) return
 
-            val transaction = FinancialTextParser.parseSms(sender, fullBody, timestampMillis) ?: continue
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
 
-            // Stage in repository for user review
-            AppDataRepository.addPendingExtractedTransaction(transaction)
+        // Offload DB initialization, parsing, deduplication, and notification posting off main thread
+        // onto the serialized auto-detection executor so BroadcastReceiver never stalls or races
+        // with NotificationListenerService.
+        AppDataRepository.runOnAutoDetectionExecutor {
+            try {
+                AppDataRepository.initialize(appContext)
+                for ((sender, fullBody, timestampMillis) in groupedMessages) {
+                    val transaction = FinancialTextParser.parseSms(sender, fullBody, timestampMillis)
+                        ?: continue
+                    if (AppDataRepository.isAlreadyRecordedAutoTransaction(transaction)) continue
 
-            // Notify user with details and tap action to review screen
-            TransactionNotificationHelper.notifyTransactionDetected(context, transaction)
+                    val added = AppDataRepository.addPendingExtractedTransaction(transaction)
+                    if (added) {
+                        TransactionNotificationHelper.notifyTransactionDetected(appContext, transaction)
+                    }
+                }
+            } finally {
+                pendingResult?.finish()
+            }
         }
     }
 }

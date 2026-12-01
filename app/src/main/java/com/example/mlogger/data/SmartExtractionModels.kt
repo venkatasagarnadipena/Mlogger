@@ -33,7 +33,10 @@ data class ExtractedTransaction(
     var isVerified: Boolean = false,
     var isNotificationSent: Boolean = false,
     var notificationTimestamp: Long = 0L,
-    var timestamp: String = ""
+    var timestamp: String = "",
+    var billingCycle: BillingCycle = BillingCycle.ONE_TIME,
+    var coverageDays: Int = 1,
+    var validUntil: String = ""
 ) {
     fun toExpenseItem(planId: String = ""): ExpenseItem {
         return ExpenseItem(
@@ -46,7 +49,10 @@ data class ExtractedTransaction(
             note = note.ifBlank { "Imported via ${source.displayName}" },
             paymentMethod = paymentMethod,
             planId = planId,
-            timestamp = timestamp
+            timestamp = timestamp,
+            billingCycle = billingCycle,
+            coverageDays = coverageDays,
+            validUntil = validUntil
         )
     }
 }

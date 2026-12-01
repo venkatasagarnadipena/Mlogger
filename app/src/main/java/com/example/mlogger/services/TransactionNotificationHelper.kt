@@ -1,6 +1,7 @@
 package com.example.mlogger.services
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -52,9 +53,13 @@ object TransactionNotificationHelper {
                 description = "Alerts for newly detected financial transactions prompting user review"
                 enableLights(true)
                 enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setShowBadge(true)
             }
             notificationManager.createNotificationChannel(channel)
         }
+
+        val notificationId = (transaction.id.hashCode() and 0x7FFFFFFF).let { if (it == 0) 1001 else it }
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             action = "com.example.mlogger.ACTION_VIEW_EXTRACTED_TRANSACTIONS"
@@ -64,7 +69,7 @@ object TransactionNotificationHelper {
 
         val pendingIntent = PendingIntent.getActivity(
             context,
-            transaction.id.hashCode(),
+            notificationId,
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
         )
@@ -84,16 +89,24 @@ object TransactionNotificationHelper {
                 NotificationCompat.BigTextStyle()
                     .bigText("$amountDisplay • $transactionName on $dateTimeDisplay.\nDetected from ${transaction.source.displayName}. Tap to review and confirm logging into your budget.")
             )
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
 
         try {
-            notificationManager.notify(transaction.id.hashCode(), notification)
-            transaction.isNotificationSent = true
-            transaction.notificationTimestamp = System.currentTimeMillis()
-            AppDataRepository.updatePendingExtractedTransaction(transaction)
+            notificationManager.notify(notificationId, notification)
+            val updated = transaction.copy(
+                isNotificationSent = true,
+                notificationTimestamp = System.currentTimeMillis()
+            )
+            AppDataRepository.updatePendingExtractedTransaction(updated)
         } catch (e: Exception) {
             e.printStackTrace()
         }
