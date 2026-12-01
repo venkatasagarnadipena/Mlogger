@@ -194,11 +194,16 @@ fun SmartImportReviewScreen(
             coroutineScope.launch {
                 isProcessing = true
                 processingMessage = "Decoding & extracting transactions from PDF statement..."
-                val extracted = DocumentExtractionService.extractFromPdf(context, uri)
+                val result = DocumentExtractionService.extractFromPdfDetailed(context, uri)
                 isProcessing = false
-                if (extracted.isNotEmpty()) {
-                    AppDataRepository.addPendingExtractedTransactions(extracted)
-                    Toast.makeText(context, "Extracted ${extracted.size} transactions from PDF! (Total pending: ${AppDataRepository.pendingExtractedTransactions.size})", Toast.LENGTH_SHORT).show()
+                if (result.transactions.isNotEmpty()) {
+                    AppDataRepository.addPendingExtractedTransactions(result.transactions)
+                    Toast.makeText(context, "Extracted ${result.transactions.size} transactions from PDF! (Total pending: ${AppDataRepository.pendingExtractedTransactions.size})", Toast.LENGTH_SHORT).show()
+                } else if (result.errorMessage != null) {
+                    Toast.makeText(context, result.errorMessage, Toast.LENGTH_LONG).show()
+                } else if (result.rawText.isNotBlank()) {
+                    scannedTextToReview = result.rawText
+                    showScannedTextReviewDialog = true
                 } else {
                     Toast.makeText(context, "No financial transactions found in this document.", Toast.LENGTH_LONG).show()
                 }
@@ -439,7 +444,7 @@ fun SmartImportReviewScreen(
                     icon = Icons.Default.Description,
                     accentColor = AccentOrange,
                     modifier = Modifier.weight(1f),
-                    onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) }
+                    onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf", "application/x-pdf")) }
                 )
 
                 ImportActionCard(

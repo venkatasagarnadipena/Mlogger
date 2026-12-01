@@ -1,6 +1,7 @@
 package com.example.mlogger
 
 import com.example.mlogger.data.ExtractionSource
+import com.example.mlogger.data.TransactionType
 import com.example.mlogger.services.FinancialTextParser
 import com.example.mlogger.services.OcrLineObservation
 import com.example.mlogger.services.OcrSymbolInfo
@@ -507,5 +508,104 @@ class FinancialTextParserTest {
         assertEquals(1, result.size)
         assertEquals(57.0, result.first().amount, 0.001)
         assertTrue(result.first().merchant.contains("Sharma", ignoreCase = true))
+    }
+
+    @Test
+    fun testPdfStatementPhonePeMultiColumnTableReconstruction() {
+        // Simulates ML Kit column-block observations from a PhonePe PDF statement page
+        val pageObs = listOf(
+            // Header row (y = 140..170)
+            OcrLineObservation("Date", left = 40, top = 140, right = 180, bottom = 170),
+            OcrLineObservation("Transaction Details", left = 240, top = 140, right = 600, bottom = 170),
+            OcrLineObservation("Type", left = 660, top = 140, right = 760, bottom = 170),
+            OcrLineObservation("Amount", left = 820, top = 140, right = 960, bottom = 170),
+
+            // Row 1 (y = 210..240) + continuation row (y = 250..275)
+            OcrLineObservation("Dec 01, 2026", left = 40, top = 210, right = 200, bottom = 240),
+            OcrLineObservation("Paid to Chai Point", left = 240, top = 210, right = 540, bottom = 240),
+            OcrLineObservation("DEBIT", left = 660, top = 210, right = 750, bottom = 240),
+            OcrLineObservation("₹57", left = 840, top = 210, right = 920, bottom = 240),
+            OcrLineObservation("08:16 PM", left = 40, top = 250, right = 180, bottom = 275),
+            OcrLineObservation("UTR No: 433512345678", left = 240, top = 250, right = 560, bottom = 275),
+
+            // Row 2 (y = 320..350) + continuation row (y = 360..385)
+            OcrLineObservation("Nov 30, 2026", left = 40, top = 320, right = 200, bottom = 350),
+            OcrLineObservation("Received from Rahul", left = 240, top = 320, right = 560, bottom = 350),
+            OcrLineObservation("CREDIT", left = 660, top = 320, right = 760, bottom = 350),
+            OcrLineObservation("₹500", left = 840, top = 320, right = 930, bottom = 350),
+            OcrLineObservation("02:15 PM", left = 40, top = 360, right = 180, bottom = 385)
+        )
+
+        val txs = FinancialTextParser.extractTransactionsFromPdfObservations(listOf(pageObs), "")
+        assertEquals("Should extract 2 PhonePe PDF rows", 2, txs.size)
+
+        assertEquals(57.0, txs[0].amount, 0.001)
+        assertEquals(TransactionType.DEBIT, txs[0].type)
+        assertEquals("Dec 01, 2026", txs[0].date)
+        assertEquals("8:16 PM", txs[0].timestamp)
+        assertTrue(txs[0].merchant.contains("Chai Point", ignoreCase = true))
+
+        assertEquals(500.0, txs[1].amount, 0.001)
+        assertEquals(TransactionType.CREDIT, txs[1].type)
+        assertEquals("Nov 30, 2026", txs[1].date)
+        assertEquals("2:15 PM", txs[1].timestamp)
+        assertTrue(txs[1].merchant.contains("Rahul", ignoreCase = true))
+    }
+
+    @Test
+    fun testPdfBankStatementIgnoresClosingBalanceAndMapsDebitCreditColumns() {
+        val page1 = listOf(
+            // Summary line above table
+            OcrLineObservation("Opening Balance: 20,000.00", left = 40, top = 80, right = 450, bottom = 110),
+            // Header row
+            OcrLineObservation("Date", left = 40, top = 140, right = 150, bottom = 170),
+            OcrLineObservation("Narration", left = 180, top = 140, right = 480, bottom = 170),
+            OcrLineObservation("Withdrawal", left = 520, top = 140, right = 680, bottom = 170),
+            OcrLineObservation("Deposit", left = 710, top = 140, right = 840, bottom = 170),
+            OcrLineObservation("Closing Balance", left = 870, top = 140, right = 1080, bottom = 170),
+
+            // Debit row
+            OcrLineObservation("01/12/2026", left = 40, top = 210, right = 160, bottom = 240),
+            OcrLineObservation("UPI-SWIGGY-ORDER", left = 180, top = 210, right = 460, bottom = 240),
+            OcrLineObservation("340.00", left = 540, top = 210, right = 650, bottom = 240),
+            OcrLineObservation("19,660.00", left = 900, top = 210, right = 1050, bottom = 240),
+
+            // Credit row
+            OcrLineObservation("02/12/2026", left = 40, top = 270, right = 160, bottom = 300),
+            OcrLineObservation("NEFT SALARY", left = 180, top = 270, right = 440, bottom = 300),
+            OcrLineObservation("45,000.00", left = 720, top = 270, right = 840, bottom = 300),
+            OcrLineObservation("64,660.00", left = 900, top = 270, right = 1050, bottom = 300)
+        )
+
+        val txs = FinancialTextParser.extractTransactionsFromPdfObservations(listOf(page1), "")
+        assertEquals("Should extract 2 bank rows and ignore Opening/Closing Balance", 2, txs.size)
+
+        assertEquals(340.0, txs[0].amount, 0.001)
+        assertEquals(TransactionType.DEBIT, txs[0].type)
+        assertTrue(txs[0].merchant.contains("SWIGGY", ignoreCase = true))
+
+        assertEquals(45000.0, txs[1].amount, 0.001)
+        assertEquals(TransactionType.CREDIT, txs[1].type)
+        assertTrue(txs[1].merchant.contains("SALARY", ignoreCase = true))
+    }
+
+    @Test
+    fun testPlainTextStatementAvoidsBalanceAndExtractsLeftmostAmount() {
+        val statementText = """
+            --- PAGE 1 ---
+            Opening Balance: Rs. 20,000.00
+            01/12/2026 UPI Paid to Chai Point 57.00 19,943.00
+            08:16 PM | UTR: 433512345678
+            02/12/2026 Refund from Amazon +250.00 20,193.00
+            Closing Balance: Rs. 20,193.00
+        """.trimIndent()
+
+        val txs = FinancialTextParser.extractTransactionsFromText(statementText, ExtractionSource.PDF_STATEMENT)
+        assertEquals(2, txs.size)
+        assertEquals(57.0, txs[0].amount, 0.001)
+        assertEquals(TransactionType.DEBIT, txs[0].type)
+        assertEquals("8:16 PM", txs[0].timestamp)
+        assertEquals(250.0, txs[1].amount, 0.001)
+        assertEquals(TransactionType.CREDIT, txs[1].type)
     }
 }

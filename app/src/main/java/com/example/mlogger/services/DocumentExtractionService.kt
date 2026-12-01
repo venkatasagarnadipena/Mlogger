@@ -462,53 +462,115 @@ object DocumentExtractionService {
      * Copies the PDF stream to a seekable cache file first, resolving the "file descriptor not seekable" Android crash.
      */
     suspend fun extractFromPdf(context: Context, uri: Uri): List<ExtractedTransaction> {
+        return extractFromPdfDetailed(context, uri).transactions
+    }
+
+    /**
+     * Detailed PDF extraction returning raw text, spatial table-parsed transactions, and clear error messages
+     * (e.g., password-protected PDFs or unreadable documents).
+     */
+    suspend fun extractFromPdfDetailed(context: Context, uri: Uri): OcrExtractionResult {
         return withContext(Dispatchers.IO) {
-            val allExtracted = mutableListOf<ExtractedTransaction>()
             var tempFile: File? = null
             var pfd: ParcelFileDescriptor? = null
             var pdfRenderer: PdfRenderer? = null
             try {
                 tempFile = File.createTempFile("statement_", ".pdf", context.cacheDir)
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                val inputStream = context.contentResolver.openInputStream(uri)
+                    ?: return@withContext OcrExtractionResult(errorMessage = "Could not open PDF file from storage.")
+
+                inputStream.use { input ->
                     tempFile.outputStream().use { output ->
                         input.copyTo(output)
                     }
-                } ?: return@withContext emptyList()
+                }
+
+                if (tempFile.length() == 0L) {
+                    return@withContext OcrExtractionResult(errorMessage = "The selected PDF file is empty.")
+                }
 
                 pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 pdfRenderer = PdfRenderer(pfd)
-                val totalPages = minOf(pdfRenderer.pageCount, 10)
+                if (pdfRenderer.pageCount <= 0) {
+                    return@withContext OcrExtractionResult(errorMessage = "No pages found in this PDF document.")
+                }
 
+                val totalPages = minOf(pdfRenderer.pageCount, 15)
                 val stringBuilder = StringBuilder()
+                val pagesObservations = mutableListOf<List<OcrLineObservation>>()
 
                 for (pageIndex in 0 until totalPages) {
                     val page = pdfRenderer.openPage(pageIndex)
-                    // Render page at 2x resolution for high-accuracy financial OCR
-                    val width = (page.width * 2f).toInt().coerceAtLeast(1)
-                    val height = (page.height * 2f).toInt().coerceAtLeast(1)
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    bitmap.eraseColor(Color.WHITE)
+                    var bitmap: Bitmap? = null
+                    try {
+                        val pageMax = maxOf(page.width, page.height).coerceAtLeast(1)
+                        // Adaptive scale: crisp enough for small table text (~2000px longest side) without OOM
+                        val scale = (2100f / pageMax.toFloat()).coerceIn(1.0f, 3.0f)
+                        val width = (page.width * scale).toInt().coerceIn(1, 2600)
+                        val height = (page.height * scale).toInt().coerceIn(1, 2600)
+                        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(Color.WHITE)
 
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    page.close()
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    } finally {
+                        try { page.close() } catch (_: Exception) {}
+                    }
 
-                    val image = InputImage.fromBitmap(bitmap, 0)
-                    val visionText = com.google.android.gms.tasks.Tasks.await(textRecognizer.process(image))
-                    stringBuilder.append("\n--- PAGE ").append(pageIndex + 1).append(" ---\n")
-                    stringBuilder.append(visionText.text)
-                    bitmap.recycle()
+                    val pageBitmap = bitmap ?: continue
+                    try {
+                        val image = InputImage.fromBitmap(pageBitmap, 0)
+                        val visionText = com.google.android.gms.tasks.Tasks.await(textRecognizer.process(image))
+                        val obs = extractOcrObservations(visionText, pageBitmap.width, pageBitmap.height)
+                        pagesObservations.add(obs)
+
+                        stringBuilder.append("\n--- PAGE ").append(pageIndex + 1).append(" ---\n")
+                        if (obs.isNotEmpty()) {
+                            stringBuilder.append(
+                                FinancialTextParser.reconstructVisualRows(obs).joinToString("\n") { it.text }
+                            )
+                        } else {
+                            stringBuilder.append(visionText.text)
+                        }
+                    } finally {
+                        pageBitmap.recycle()
+                    }
                 }
 
-                val fullText = stringBuilder.toString()
-                allExtracted.addAll(FinancialTextParser.extractTransactionsFromText(fullText, ExtractionSource.PDF_STATEMENT))
-            } catch (e: Exception) {
-                e.printStackTrace()
+                val fullText = stringBuilder.toString().trim()
+                if (fullText.isBlank()) {
+                    return@withContext OcrExtractionResult(
+                        rawText = "",
+                        transactions = emptyList(),
+                        errorMessage = "No readable text was detected in this PDF."
+                    )
+                }
+
+                val transactions = FinancialTextParser.extractTransactionsFromPdfObservations(
+                    pagesObservations = pagesObservations,
+                    fallbackFullText = fullText
+                )
+                Log.d("DocumentExtraction", "PDF extraction completed: pages=$totalPages, tx=${transactions.size}")
+
+                OcrExtractionResult(
+                    rawText = fullText,
+                    transactions = transactions,
+                    errorMessage = null
+                )
+            } catch (se: SecurityException) {
+                Log.w("DocumentExtraction", "PDF is password-protected", se)
+                OcrExtractionResult(
+                    errorMessage = "This PDF is password-protected. Please unlock or save an unprotected copy first."
+                )
+            } catch (t: Throwable) {
+                Log.e("DocumentExtraction", "Error during PDF extraction", t)
+                OcrExtractionResult(
+                    errorMessage = "PDF Error: ${t.localizedMessage ?: t.javaClass.simpleName}"
+                )
             } finally {
                 try { pdfRenderer?.close() } catch (_: Exception) {}
                 try { pfd?.close() } catch (_: Exception) {}
                 try { tempFile?.delete() } catch (_: Exception) {}
             }
-            allExtracted
         }
     }
 

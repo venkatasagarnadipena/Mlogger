@@ -230,12 +230,16 @@ class MainActivity : ComponentActivity() {
 
         if (isPdf) {
             Toast.makeText(applicationContext, "Processing shared PDF statement...", Toast.LENGTH_SHORT).show()
-            val extracted = DocumentExtractionService.extractFromPdf(applicationContext, uri)
-            if (extracted.isNotEmpty()) {
-                AppDataRepository.addPendingExtractedTransactions(extracted)
-                Toast.makeText(applicationContext, "Extracted ${extracted.size} transactions from PDF statement!", Toast.LENGTH_SHORT).show()
+            val result = DocumentExtractionService.extractFromPdfDetailed(applicationContext, uri)
+            if (result.transactions.isNotEmpty()) {
+                AppDataRepository.addPendingExtractedTransactions(result.transactions)
+                Toast.makeText(applicationContext, "Extracted ${result.transactions.size} transactions from PDF statement!", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(applicationContext, "No financial transactions found in document.", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    applicationContext,
+                    result.errorMessage ?: "No financial transactions found in document.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         } else {
             Toast.makeText(applicationContext, "Processing shared image / receipt...", Toast.LENGTH_SHORT).show()

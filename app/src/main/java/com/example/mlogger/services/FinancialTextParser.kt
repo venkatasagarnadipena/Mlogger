@@ -103,7 +103,7 @@ object FinancialTextParser {
     )
 
     private val dateRegex = Pattern.compile(
-        """(?i)\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s*\d{0,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b"""
+        """(?i)\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?(?:\s*,?\s*\d{2,4})?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{2,4})?|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b"""
     )
 
     // UTR / UPI Reference ID pattern (e.g. UTR: 433412345678, UPI transaction ID: ..., Google transaction ID: ...)
@@ -737,6 +737,454 @@ object FinancialTextParser {
         return excludedTerms.none { l.contains(it) }
     }
 
+    private data class StatementColumnBounds(
+        val debitRange: IntRange? = null,
+        val creditRange: IntRange? = null,
+        val amountRange: IntRange? = null,
+        val balanceRange: IntRange? = null,
+        val descRange: IntRange? = null
+    )
+
+    private data class RowCellToken(
+        val amount: Double,
+        val centerX: Int,
+        val hasCurrency: Boolean,
+        val hasDecimal: Boolean,
+        val rawMatch: String
+    )
+
+    /**
+     * Spatial PDF entry point that reconstructs horizontal table rows across pages,
+     * detects statement columns (Debit/Credit/Amount/Balance) via header coordinates,
+     * attaches continuation metadata rows (time, UTR/Txn ID), and falls back cleanly
+     * to single-receipt parsing for 1-page receipt PDFs.
+     */
+    fun extractTransactionsFromPdfObservations(
+        pagesObservations: List<List<OcrLineObservation>>,
+        fallbackFullText: String
+    ): List<ExtractedTransaction> {
+        val nonEmptyPages = pagesObservations.filter { it.isNotEmpty() }
+        if (nonEmptyPages.isEmpty()) {
+            return extractTransactionsFromText(fallbackFullText, ExtractionSource.PDF_STATEMENT)
+        }
+
+        // Check if this is a single-page UPI/payment receipt PDF rather than a multi-row statement table
+        if (nonEmptyPages.size == 1) {
+            val singlePageRows = groupIntoVisualRows(nonEmptyPages.first())
+            val detectedCols = detectStatementColumns(singlePageRows)
+            val rowsWithDatesAndAmounts = singlePageRows.count { row ->
+                val text = row.joinToString(" ") { it.text }
+                dateRegex.matcher(text).find() && extractRowMonetaryTokens(row, null).isNotEmpty()
+            }
+            if (detectedCols == null && rowsWithDatesAndAmounts <= 1) {
+                val singleReceipt = extractTransactionsFromOcrObservations(
+                    observations = nonEmptyPages.first(),
+                    fallbackRawText = fallbackFullText,
+                    source = ExtractionSource.PDF_STATEMENT
+                )
+                if (singleReceipt.isNotEmpty()) return singleReceipt
+            }
+        }
+
+        val results = mutableListOf<ExtractedTransaction>()
+        var activeColumns: StatementColumnBounds? = null
+        var lastSeenDate: String? = null
+
+        for (pageObs in nonEmptyPages) {
+            val visualRows = groupIntoVisualRows(pageObs)
+            val pageCols = detectStatementColumns(visualRows)
+            if (pageCols != null) {
+                activeColumns = pageCols
+            }
+
+            var rIdx = 0
+            while (rIdx < visualRows.size) {
+                val row = visualRows[rIdx]
+                val rowText = row.joinToString(" | ") { it.text.trim() }
+                val rowPlainText = row.joinToString(" ") { it.text.trim() }
+
+                val rowDate = extractDate(rowPlainText)
+                if (rowDate != null) {
+                    lastSeenDate = rowDate
+                }
+
+                if (isStatementSummaryOrHeaderRow(rowPlainText)) {
+                    rIdx++
+                    continue
+                }
+
+                val extractedAmountAndType = extractStatementRowAmountAndType(row, rowPlainText, activeColumns)
+                if (extractedAmountAndType == null) {
+                    rIdx++
+                    continue
+                }
+                val (amount, columnInferredType) = extractedAmountAndType
+
+                // Attach 1-2 immediate continuation rows (e.g. "08:16 PM", "Transaction ID ...", "UTR ...")
+                val rowBottom = row.maxOf { it.bottom }
+                val rowHeight = row.maxOf { it.height }.coerceAtLeast(10)
+                val continuationTexts = mutableListOf<String>()
+                var lookahead = 1
+                while (lookahead <= 2 && rIdx + lookahead < visualRows.size) {
+                    val nextRow = visualRows[rIdx + lookahead]
+                    val nextTop = nextRow.minOf { it.top }
+                    val gap = nextTop - (if (lookahead == 1) rowBottom else visualRows[rIdx + lookahead - 1].maxOf { it.bottom })
+                    val nextPlain = nextRow.joinToString(" ") { it.text.trim() }
+
+                    val nextHasDate = dateRegex.matcher(nextPlain).find()
+                    val nextHasTxnAmount = extractStatementRowAmountAndType(nextRow, nextPlain, activeColumns) != null
+                    if (gap <= rowHeight * 2.8 && !nextHasDate && !nextHasTxnAmount && !isStatementSummaryOrHeaderRow(nextPlain)) {
+                        continuationTexts.add(nextPlain)
+                        lookahead++
+                    } else {
+                        break
+                    }
+                }
+
+                val continuationCombined = continuationTexts.joinToString(" | ")
+                val fullRowContext = if (continuationCombined.isNotBlank()) "$rowPlainText | $continuationCombined" else rowPlainText
+
+                val date = rowDate ?: extractDate(continuationCombined) ?: lastSeenDate ?: getTodayFormatted()
+                val timestamp = extractTime(rowPlainText) ?: extractTime(continuationCombined) ?: getCurrentTimeFormatted()
+
+                val type = columnInferredType ?: detectStatementRowType(fullRowContext)
+                val merchant = extractStatementMerchant(row, rowPlainText, continuationCombined, activeColumns)
+                val (category, subcategory) = categorize(merchant, fullRowContext)
+                val paymentMethod = detectPaymentMethod(fullRowContext)
+                val accountOrRef = extractStatementRefOrAccount(fullRowContext)
+
+                val tx = ExtractedTransaction(
+                    date = date,
+                    amount = amount,
+                    merchant = merchant,
+                    note = "Imported from ${ExtractionSource.PDF_STATEMENT.displayName}",
+                    type = type,
+                    category = category,
+                    subcategory = subcategory,
+                    paymentMethod = paymentMethod,
+                    source = ExtractionSource.PDF_STATEMENT,
+                    rawText = rowText.take(300),
+                    accountOrCard = accountOrRef,
+                    timestamp = timestamp
+                )
+                validateAndCheckDuplicate(tx)
+                results.add(tx)
+
+                rIdx += lookahead
+            }
+        }
+
+        if (results.isNotEmpty()) return results
+        return extractTransactionsFromText(fallbackFullText, ExtractionSource.PDF_STATEMENT)
+    }
+
+    private fun groupIntoVisualRows(observations: List<OcrLineObservation>): List<List<OcrLineObservation>> {
+        if (observations.isEmpty()) return emptyList()
+        val sortedByTop = observations
+            .filter { it.text.isNotBlank() }
+            .sortedWith(compareBy<OcrLineObservation> { it.top }.thenBy { it.left })
+        val rows = mutableListOf<MutableList<OcrLineObservation>>()
+        for (obs in sortedByTop) {
+            val matchingRow = rows.lastOrNull()?.let { lastRow ->
+                val ref = lastRow.first()
+                val minH = minOf(ref.height, obs.height).coerceAtLeast(1)
+                val overlap = minOf(ref.bottom, obs.bottom) - maxOf(ref.top, obs.top)
+                val centerDiff = kotlin.math.abs(ref.centerY - obs.centerY)
+                if (overlap >= minH * 0.40f || centerDiff <= minH * 0.48f) lastRow else null
+            }
+            if (matchingRow != null) {
+                matchingRow.add(obs)
+            } else {
+                rows.add(mutableListOf(obs))
+            }
+        }
+
+        val pureCurrencyTokenRegex = Regex("""(?i)^(?:₹|\?|rs\.?|inr|\$|€|£)$""")
+        val pureAmountTokenRegex = Regex("""^$NUMBER_BODY$""")
+
+        return rows.map { row ->
+            row.sortBy { it.left }
+            val merged = mutableListOf<OcrLineObservation>()
+            var i = 0
+            while (i < row.size) {
+                val curr = row[i]
+                if (i + 1 < row.size) {
+                    val next = row[i + 1]
+                    val currTrim = curr.text.trim()
+                    val nextTrim = next.text.trim()
+                    val gap = next.left - curr.right
+                    val maxH = maxOf(curr.height, next.height)
+                    if (pureCurrencyTokenRegex.matches(currTrim) &&
+                        pureAmountTokenRegex.matches(nextTrim) &&
+                        gap in (-maxH / 2)..(maxH * 2)
+                    ) {
+                        val sym = if (currTrim == "?") "₹" else currTrim
+                        merged.add(
+                            curr.copy(
+                                text = "$sym$nextTrim",
+                                left = minOf(curr.left, next.left),
+                                top = minOf(curr.top, next.top),
+                                right = maxOf(curr.right, next.right),
+                                bottom = maxOf(curr.bottom, next.bottom),
+                                confidence = minOf(curr.confidence, next.confidence),
+                                symbols = curr.symbols + next.symbols
+                            )
+                        )
+                        i += 2
+                        continue
+                    }
+                }
+                merged.add(curr)
+                i++
+            }
+            merged
+        }
+    }
+
+    private fun detectStatementColumns(rows: List<List<OcrLineObservation>>): StatementColumnBounds? {
+        for (row in rows.take(15)) {
+            val joined = row.joinToString(" ") { it.text }.lowercase(Locale.ROOT)
+            val hasDateHeader = joined.contains("date")
+            val hasFinancialHeader = joined.contains("amount") || joined.contains("debit") ||
+                joined.contains("withdrawal") || joined.contains("credit") ||
+                joined.contains("deposit") || joined.contains("balance") ||
+                joined.contains("particulars") || joined.contains("narration") ||
+                joined.contains("transaction details")
+
+            if (!hasDateHeader || !hasFinancialHeader) continue
+
+            var debitRange: IntRange? = null
+            var creditRange: IntRange? = null
+            var amountRange: IntRange? = null
+            var balanceRange: IntRange? = null
+            var descRange: IntRange? = null
+
+            val sortedCells = row.sortedBy { it.left }
+            for (idx in sortedCells.indices) {
+                val cell = sortedCells[idx]
+                val lower = cell.text.lowercase(Locale.ROOT)
+                val leftBound = if (idx == 0) 0 else (sortedCells[idx - 1].right + cell.left) / 2
+                val rightBound = if (idx == sortedCells.lastIndex) Int.MAX_VALUE else (cell.right + sortedCells[idx + 1].left) / 2
+                val range = leftBound..rightBound
+
+                when {
+                    lower.contains("balance") || lower.contains("bal") -> balanceRange = range
+                    lower.contains("withdrawal") || lower.contains("debit") || lower == "dr" -> debitRange = range
+                    lower.contains("deposit") || lower.contains("credit") || lower == "cr" -> creditRange = range
+                    lower.contains("amount") || lower == "amt" -> amountRange = range
+                    lower.contains("particular") || lower.contains("narration") || lower.contains("description") || lower.contains("detail") || lower.contains("remark") -> descRange = range
+                }
+            }
+
+            if (debitRange != null || creditRange != null || amountRange != null || balanceRange != null) {
+                return StatementColumnBounds(
+                    debitRange = debitRange,
+                    creditRange = creditRange,
+                    amountRange = amountRange,
+                    balanceRange = balanceRange,
+                    descRange = descRange
+                )
+            }
+        }
+        return null
+    }
+
+    private fun isStatementSummaryOrHeaderRow(rowText: String): Boolean {
+        val lower = rowText.lowercase(Locale.ROOT)
+        if (Regex("""(?i)^\s*(?:opening|closing|available|total|brought\s+forward|carried\s+forward|closing\s+avl)\s+bal""").containsMatchIn(lower)) {
+            return true
+        }
+        if (lower.contains("opening balance") || lower.contains("closing balance") ||
+            lower.contains("total balance") || lower.contains("statement period") ||
+            lower.contains("account summary") || lower.contains("statement of account") ||
+            lower.contains("statement summary") || lower.contains("total debit") ||
+            lower.contains("total credit") || lower.contains("ifsc:") ||
+            lower.contains("branch:") || lower.contains("customer id") ||
+            lower.contains("generated on") || lower.contains("this is a system generated") ||
+            Regex("""(?i)\bpage\s+\d+(?:\s+of\s+\d+)?\b""").containsMatchIn(lower)
+        ) {
+            return true
+        }
+        val isHeaderRow = lower.contains("date") && (
+            lower.contains("description") || lower.contains("particular") ||
+                lower.contains("narration") || lower.contains("transaction details") ||
+                lower.contains("balance") || lower.contains("withdrawal") ||
+                (lower.contains("type") && lower.contains("amount"))
+            )
+        return isHeaderRow
+    }
+
+    private fun extractRowMonetaryTokens(
+        row: List<OcrLineObservation>,
+        columns: StatementColumnBounds?
+    ): List<RowCellToken> {
+        val tokens = mutableListOf<RowCellToken>()
+        for (cell in row) {
+            val cellCenterX = (cell.left + cell.right) / 2
+            if (columns?.balanceRange != null && cellCenterX in columns.balanceRange) {
+                continue
+            }
+            val text = normalizeFinancialText(cell.text)
+                .replace(Regex("""https?://\S+"""), " ")
+                .replace(Regex("""[A-Za-z0-9._-]+@[A-Za-z0-9.-]+"""), " ")
+            val cellWidth = (cell.right - cell.left).coerceAtLeast(1)
+
+            // Match currency-prefixed tokens first
+            val matchedRanges = mutableListOf<IntRange>()
+            val cMatcher = amountRegex.matcher(text)
+            while (cMatcher.find()) {
+                val raw = (cMatcher.group(1) ?: cMatcher.group(2))?.replace(",", "")?.replace("/-", "")?.trim() ?: continue
+                val intPart = raw.substringBefore(".")
+                if (!raw.contains(".") && intPart.length >= 8) continue
+                val value = raw.toDoubleOrNull() ?: continue
+                if (value <= 0.0 || value >= 100_000_000.0) continue
+                val prefix = text.substring(maxOf(0, cMatcher.start() - 14), cMatcher.start())
+                if (accountOrRefPrefixPattern.containsMatchIn(prefix)) continue
+
+                matchedRanges.add(cMatcher.start() until cMatcher.end())
+                val approxX = cell.left + ((cMatcher.start() + cMatcher.end()) / 2f / text.length.coerceAtLeast(1) * cellWidth).toInt()
+                tokens.add(RowCellToken(value, approxX, hasCurrency = true, hasDecimal = raw.contains("."), rawMatch = cMatcher.group(0) ?: raw))
+            }
+
+            // Match standalone decimal or column-aligned numbers
+            val bMatcher = Pattern.compile("""\b($NUMBER_BODY)\b""").matcher(text)
+            while (bMatcher.find()) {
+                val start = bMatcher.start()
+                val end = bMatcher.end()
+                if (matchedRanges.any { start < it.last + 1 && end > it.first }) continue
+                val charBefore = if (start > 0) text[start - 1] else ' '
+                val charAfter = if (end < text.length) text[end] else ' '
+                if (charBefore == ':' || charAfter == ':' || charAfter == '%' || charBefore == '/' || charAfter == '/') continue
+                if ((charBefore == '-' || charAfter == '-') && Regex("""\d{1,2}-\d{1,2}-\d{2,4}|\d{1,2}-[A-Za-z]{3}""").containsMatchIn(text)) continue
+
+                val raw = bMatcher.group(1)?.replace(",", "")?.trim() ?: continue
+                val intPart = raw.substringBefore(".")
+                if (!raw.contains(".") && intPart.length >= 7) continue
+                val value = raw.toDoubleOrNull() ?: continue
+                if (value <= 0.0 || value >= 100_000_000.0) continue
+                val prefix = text.substring(maxOf(0, start - 14), start)
+                if (accountOrRefPrefixPattern.containsMatchIn(prefix)) continue
+                if (value in 2020.0..2035.0 && !raw.contains(".") && dateRegex.matcher(text).find()) continue
+
+                val approxX = cell.left + ((start + end) / 2f / text.length.coerceAtLeast(1) * cellWidth).toInt()
+                val inNumericColumn = columns != null && (
+                    (columns.debitRange != null && approxX in columns.debitRange) ||
+                        (columns.creditRange != null && approxX in columns.creditRange) ||
+                        (columns.amountRange != null && approxX in columns.amountRange)
+                    )
+                // Without currency or explicit numeric column, require 2-decimal precision (e.g. 340.00) or clean trailing column placement
+                if (raw.contains(".") || inNumericColumn) {
+                    tokens.add(RowCellToken(value, approxX, hasCurrency = false, hasDecimal = raw.contains("."), rawMatch = raw))
+                }
+            }
+        }
+        return tokens.sortedBy { it.centerX }
+    }
+
+    private fun extractStatementRowAmountAndType(
+        row: List<OcrLineObservation>,
+        rowPlainText: String,
+        columns: StatementColumnBounds?
+    ): Pair<Double, TransactionType?>? {
+        val tokens = extractRowMonetaryTokens(row, columns)
+        if (tokens.isEmpty()) return null
+
+        if (columns != null) {
+            tokens.firstOrNull { columns.debitRange != null && it.centerX in columns.debitRange }?.let {
+                return it.amount to TransactionType.DEBIT
+            }
+            tokens.firstOrNull { columns.creditRange != null && it.centerX in columns.creditRange }?.let {
+                return it.amount to TransactionType.CREDIT
+            }
+            tokens.firstOrNull { columns.amountRange != null && it.centerX in columns.amountRange }?.let {
+                return it.amount to null
+            }
+        }
+
+        // If row contains currency-marked amounts (excluding balance), pick first currency amount
+        val currencyTokens = tokens.filter { it.hasCurrency }
+        if (currencyTokens.isNotEmpty()) {
+            // If 2+ currency tokens appear on the same row and the line mentions "bal", drop the rightmost balance token
+            val chosen = if (currencyTokens.size >= 2 && rowPlainText.contains("bal", ignoreCase = true)) {
+                currencyTokens.first()
+            } else {
+                currencyTokens.first()
+            }
+            return chosen.amount to null
+        }
+
+        // For rows with multiple bare decimal amounts (e.g. [Withdrawal 340.00] [Closing Bal 12,345.00]),
+        // the leftmost decimal token is the transaction amount and the rightmost is the running balance.
+        val decimalTokens = tokens.filter { it.hasDecimal }
+        if (decimalTokens.isNotEmpty()) {
+            return decimalTokens.first().amount to null
+        }
+
+        return null
+    }
+
+    private fun detectStatementRowType(text: String): TransactionType {
+        val hasCreditSign = Regex("""(?i)(?:\+\s*(?:₹|rs\.?|inr|\d)|\b(?:credit|credited|cr|deposit|deposited|received|refund|cashback|salary)\b)""").containsMatchIn(text)
+        val hasDebitSign = Regex("""(?i)(?:-\s*(?:₹|rs\.?|inr|\d)|\b(?:debit|debited|dr|paid|withdrawal|withdrawn|spent|sent|purchase)\b)""").containsMatchIn(text)
+        return when {
+            hasCreditSign && !hasDebitSign -> TransactionType.CREDIT
+            else -> TransactionType.DEBIT
+        }
+    }
+
+    private fun extractStatementMerchant(
+        row: List<OcrLineObservation>,
+        rowPlainText: String,
+        continuationText: String,
+        columns: StatementColumnBounds?
+    ): String {
+        val descCellText = columns?.descRange?.let { range ->
+            row.filter { ((it.left + it.right) / 2) in range }
+                .joinToString(" ") { it.text.trim() }
+                .trim()
+        }
+
+        val combined = listOfNotNull(descCellText?.takeIf { it.isNotBlank() }, rowPlainText, continuationText)
+            .joinToString(" ")
+
+        upiPaidToRegex.matcher(combined).let { m ->
+            if (m.find()) {
+                val candidate = m.group(1)?.trim().orEmpty()
+                if (candidate.length >= 2) return sanitizeMerchantName(candidate)
+            }
+        }
+        upiReceivedFromRegex.matcher(combined).let { m ->
+            if (m.find()) {
+                val candidate = m.group(1)?.trim().orEmpty()
+                if (candidate.length >= 2) return sanitizeMerchantName(candidate)
+            }
+        }
+        extractMerchant(combined)?.let { m ->
+            if (m.length >= 2) return sanitizeMerchantName(m)
+        }
+
+        val targetText = descCellText?.takeIf { it.isNotBlank() } ?: rowPlainText
+        val cleaned = targetText
+            .replace(dateRegex.toRegex(), " ")
+            .replace(Regex("""(?i)\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]m)?\b"""), " ")
+            .replace(amountRegex.toRegex(), " ")
+            .replace(Regex("""\b$NUMBER_BODY\b"""), " ")
+            .replace(Regex("""(?i)\b(?:debit|credit|dr|cr|paid\s+to|received\s+from|payment\s+to|transfer\s+to|utr|txn\s*id|transaction\s*id)\b"""), " ")
+            .replace(Regex("""[^A-Za-z0-9&._\s/-]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return sanitizeMerchantName(cleaned.take(40).ifBlank { "Statement Item" })
+    }
+
+    private fun extractStatementRefOrAccount(text: String): String? {
+        val refMatcher = upiRefRegex.matcher(text)
+        if (refMatcher.find()) {
+            val ref = refMatcher.group(1)?.trim()
+            if (!ref.isNullOrBlank()) return "UTR: $ref"
+        }
+        return extractAccount(text)
+    }
+
     /**
      * Parses bulk raw text from PDF statements, OCR-scanned receipts, or shared text into candidate transactions.
      */
@@ -751,27 +1199,50 @@ object FinancialTextParser {
 
         val lines = normalized.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
         val results = mutableListOf<ExtractedTransaction>()
+        var lastSeenDate: String? = null
 
-        for (line in lines) {
-            val lower = line.lowercase(Locale.ROOT)
-            if (lower.contains("total balance") || lower.contains("opening balance") || lower.contains("closing balance") ||
-                lower.contains("page ") || lower.contains("statement period") || lower.contains("account summary") ||
-                lower.contains("statement of account") || lower.contains("ifsc:") || lower.contains("branch:") ||
-                (lower.contains("date") && lower.contains("description") && lower.contains("balance"))
-            ) {
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val lineDate = extractDate(line)
+            if (lineDate != null) lastSeenDate = lineDate
+
+            if (isStatementSummaryOrHeaderRow(line)) {
+                i++
                 continue
             }
 
-            val amount = extractAmount(line) ?: continue
-            if (amount <= 0.0) continue
+            val amount = extractStatementLineAmount(line)
+            if (amount == null || amount <= 0.0) {
+                i++
+                continue
+            }
 
-            val date = extractDate(line) ?: getTodayFormatted()
-            val timestamp = extractTime(line) ?: getCurrentTimeFormatted()
-            val isCredit = lower.contains("cr") || creditKeywords.any { lower.contains(it) } || line.contains("+")
-            val type = if (isCredit) TransactionType.CREDIT else TransactionType.DEBIT
-            val merchant = sanitizeMerchantName(extractMerchant(line) ?: cleanLineDescription(line))
-            val (category, subcategory) = categorize(merchant, line)
-            val paymentMethod = detectPaymentMethod(line)
+            // Collect 1-2 continuation lines (time / UTR / Txn ID) without a new amount or date
+            val contList = mutableListOf<String>()
+            var lookahead = 1
+            while (lookahead <= 2 && i + lookahead < lines.size) {
+                val next = lines[i + lookahead]
+                if (!isStatementSummaryOrHeaderRow(next) &&
+                    extractDate(next) == null &&
+                    extractStatementLineAmount(next) == null
+                ) {
+                    contList.add(next)
+                    lookahead++
+                } else {
+                    break
+                }
+            }
+            val contCombined = contList.joinToString(" | ")
+            val fullContext = if (contCombined.isNotBlank()) "$line | $contCombined" else line
+
+            val date = lineDate ?: extractDate(contCombined) ?: lastSeenDate ?: getTodayFormatted()
+            val timestamp = extractTime(line) ?: extractTime(contCombined) ?: getCurrentTimeFormatted()
+            val type = detectStatementRowType(fullContext)
+            val merchant = extractStatementMerchant(emptyList(), line, contCombined, null)
+            val (category, subcategory) = categorize(merchant, fullContext)
+            val paymentMethod = detectPaymentMethod(fullContext)
+            val accountOrRef = extractStatementRefOrAccount(fullContext)
 
             val tx = ExtractedTransaction(
                 date = date,
@@ -783,12 +1254,14 @@ object FinancialTextParser {
                 subcategory = subcategory,
                 paymentMethod = paymentMethod,
                 source = source,
-                rawText = line,
+                rawText = line.take(300),
+                accountOrCard = accountOrRef,
                 timestamp = timestamp
             )
 
             validateAndCheckDuplicate(tx)
             results.add(tx)
+            i += lookahead
         }
 
         // If no multi-line statement transactions found, parse as a single receipt/invoice
@@ -820,6 +1293,30 @@ object FinancialTextParser {
         }
 
         return results
+    }
+
+    private fun extractStatementLineAmount(line: String): Double? {
+        val clean = line.replace(Regex("""https?://\S+"""), " ")
+            .replace(Regex("""[A-Za-z0-9._-]+@[A-Za-z0-9.-]+"""), " ")
+        val currencyMatcher = amountRegex.matcher(clean)
+        while (currencyMatcher.find()) {
+            val raw = (currencyMatcher.group(1) ?: currencyMatcher.group(2))?.replace(",", "")?.replace("/-", "")?.trim() ?: continue
+            val intPart = raw.substringBefore(".")
+            if (!raw.contains(".") && intPart.length >= 8) continue
+            val prefix = clean.substring(maxOf(0, currencyMatcher.start() - 14), currencyMatcher.start())
+            if (accountOrRefPrefixPattern.containsMatchIn(prefix)) continue
+            val parsed = raw.toDoubleOrNull()
+            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
+        }
+        // Fallback: leftmost 2-decimal number (avoids picking trailing running balance)
+        val decMatcher = decimalRegex.matcher(clean)
+        while (decMatcher.find()) {
+            val prefix = clean.substring(maxOf(0, decMatcher.start() - 14), decMatcher.start())
+            if (accountOrRefPrefixPattern.containsMatchIn(prefix)) continue
+            val parsed = decMatcher.group(1)?.replace(",", "")?.trim()?.toDoubleOrNull()
+            if (parsed != null && parsed > 0.0 && parsed < 100_000_000.0) return parsed
+        }
+        return null
     }
 
     private data class ScoredAmountCandidate(
@@ -961,12 +1458,19 @@ object FinancialTextParser {
                 if (candidate != null) candidates.add(candidate)
             }
 
+            val dateRanges = mutableListOf<IntRange>()
+            val dMatcher = dateRegex.matcher(sanitizedLine)
+            while (dMatcher.find()) {
+                dateRanges.add(dMatcher.start() until dMatcher.end())
+            }
+
             // Pass B: Bare numbers (no currency symbol)
             val bareMatcher = Pattern.compile("""\b($NUMBER_BODY)\b""").matcher(sanitizedLine)
             while (bareMatcher.find()) {
                 val start = bareMatcher.start()
                 val end = bareMatcher.end()
                 if (matchedRanges.any { start < it.last + 1 && end > it.first }) continue
+                if (dateRanges.any { start < it.last + 1 && end > it.first }) continue
 
                 val rawToken = bareMatcher.group(1)?.replace(",", "")?.trim() ?: continue
                 // Skip if immediately part of time (10:45), date (12/01/2026), percentage (98%)
