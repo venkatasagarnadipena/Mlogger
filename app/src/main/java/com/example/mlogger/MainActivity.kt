@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         AppDataRepository.isAppInForeground = true
         AppDataRepository.reloadPendingTransactions()
+        AppDataRepository.refreshForCurrentDate()
     }
 
     override fun onPause() {

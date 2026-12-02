@@ -1,6 +1,7 @@
 package com.example.mlogger.services
 
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.data.ExtractedTransaction
 import com.example.mlogger.data.ExtractionSource
@@ -2150,7 +2151,12 @@ object FinancialTextParser {
 
         if (duplicate != null) {
             transaction.isDuplicate = true
-            transaction.duplicateReason = "Potential duplicate of existing expense ($${String.format(Locale.US, "%.2f", duplicate.amount)} on ${duplicate.date})"
+            val duplicateAmount = CurrencyFormatter.formatAmount(
+                amount = duplicate.amount,
+                currencySymbol = AppDataRepository.currencySymbol,
+                currencyCode = AppDataRepository.currencyCode
+            )
+            transaction.duplicateReason = "Potential duplicate of existing expense ($duplicateAmount on ${duplicate.date})"
             transaction.isSelected = false // Default to unselected so user reviews carefully
         } else {
             transaction.isDuplicate = false

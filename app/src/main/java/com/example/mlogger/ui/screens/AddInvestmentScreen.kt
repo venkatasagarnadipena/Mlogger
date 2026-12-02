@@ -1,5 +1,10 @@
 package com.example.mlogger.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,8 +47,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.InvestmentItem
 import com.example.mlogger.data.InvestmentType
+import com.example.mlogger.ui.components.AnimatedToggleSwitch
 import com.example.mlogger.ui.components.CardContainer
 import com.example.mlogger.ui.components.DatePickerInputField
 import com.example.mlogger.ui.components.DeleteInvestmentConfirmationDialog
@@ -58,13 +65,11 @@ import com.example.mlogger.ui.theme.AccentCyan
 import com.example.mlogger.ui.theme.AccentPink
 import com.example.mlogger.ui.theme.CardBackground
 import com.example.mlogger.ui.theme.CardBackgroundHighlight
-import com.example.mlogger.ui.theme.CardBorder
 import com.example.mlogger.ui.theme.ChipBackground
-import com.example.mlogger.ui.theme.ChipSelectedBackground
 import com.example.mlogger.ui.theme.DarkBackground
+import com.example.mlogger.ui.theme.DeleteRed
 import com.example.mlogger.ui.theme.MLoggerTheme
 import com.example.mlogger.ui.theme.PopupCardSelectedBackground
-import com.example.mlogger.ui.theme.PopupCardSelectedBorder
 import com.example.mlogger.ui.theme.TextMuted
 import com.example.mlogger.ui.theme.TextSecondary
 import com.example.mlogger.ui.theme.TextWhite
@@ -100,18 +105,54 @@ fun AddInvestmentScreen(
         SimpleDateFormat("MMM d, yyyy", Locale.US).format(cal.time)
     }
 
-    var selectedType by remember(investmentToEdit) { mutableStateOf(investmentToEdit?.type ?: InvestmentType.FIXED_DEPOSIT) }
+    val initialType = investmentToEdit?.type ?: InvestmentType.FIXED_DEPOSIT
+    val initialHasMaturity = if (investmentToEdit != null) {
+        investmentToEdit.maturityDate.isNotBlank() || investmentToEdit.durationMonths > 0
+    } else {
+        initialType.supportsMaturityByDefault
+    }
+
+    var selectedType by remember(investmentToEdit) { mutableStateOf(initialType) }
+    var hasMaturityDate by remember(investmentToEdit) { mutableStateOf(initialHasMaturity) }
+    var hasUserToggledMaturity by remember(investmentToEdit) { mutableStateOf(false) }
     var investmentName by remember(investmentToEdit) { mutableStateOf(investmentToEdit?.name ?: "") }
     var providerName by remember(investmentToEdit) { mutableStateOf(investmentToEdit?.provider ?: "") }
     var amountInput by remember(investmentToEdit) {
         mutableStateOf(investmentToEdit?.let { String.format(Locale.US, "%.2f", it.amount) } ?: "")
     }
-    var durationMonths by remember(investmentToEdit) { mutableIntStateOf(investmentToEdit?.durationMonths ?: 24) }
+    var durationMonths by remember(investmentToEdit) {
+        mutableIntStateOf(
+            investmentToEdit?.durationMonths
+                ?: if (initialHasMaturity) 24 else 0
+        )
+    }
     var interestRateInput by remember(investmentToEdit) {
-        mutableStateOf(investmentToEdit?.let { String.format(Locale.US, "%.2f", it.annualInterestRate) } ?: "6.5")
+        mutableStateOf(
+            if (investmentToEdit != null) {
+                if (investmentToEdit.annualInterestRate > 0.0) {
+                    String.format(Locale.US, "%.2f", investmentToEdit.annualInterestRate)
+                } else {
+                    ""
+                }
+            } else if (initialHasMaturity) {
+                "6.5"
+            } else {
+                ""
+            }
+        )
     }
     var startDate by remember(investmentToEdit) { mutableStateOf(investmentToEdit?.startDate?.ifBlank { todayStr } ?: todayStr) }
-    var maturityDate by remember(investmentToEdit) { mutableStateOf(investmentToEdit?.maturityDate?.ifBlank { defaultMaturityStr } ?: defaultMaturityStr) }
+    var maturityDate by remember(investmentToEdit) {
+        mutableStateOf(
+            if (investmentToEdit != null) {
+                investmentToEdit.maturityDate
+            } else if (initialHasMaturity) {
+                defaultMaturityStr
+            } else {
+                ""
+            }
+        )
+    }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
 
     val parsedAmount by remember(amountInput) {
@@ -126,17 +167,19 @@ fun AddInvestmentScreen(
         }
     }
 
-    val expectedInterest by remember(parsedAmount, parsedRate, durationMonths) {
+    val effectiveDuration = if (hasMaturityDate) durationMonths else 0
+
+    val expectedInterest by remember(parsedAmount, parsedRate, effectiveDuration, hasMaturityDate) {
         derivedStateOf {
-            if (parsedAmount > 0.0 && parsedRate > 0.0) {
-                parsedAmount * (parsedRate / 100.0) * (durationMonths / 12.0)
+            if (hasMaturityDate && parsedAmount > 0.0 && parsedRate > 0.0 && effectiveDuration > 0) {
+                parsedAmount * (parsedRate / 100.0) * (effectiveDuration / 12.0)
             } else 0.0
         }
     }
 
-    val expectedMaturityValue by remember(parsedAmount, expectedInterest) {
+    val expectedMaturityValue by remember(parsedAmount, expectedInterest, hasMaturityDate) {
         derivedStateOf {
-            parsedAmount + expectedInterest
+            if (hasMaturityDate) parsedAmount + expectedInterest else parsedAmount
         }
     }
 
@@ -168,15 +211,12 @@ fun AddInvestmentScreen(
                 {
                     IconButton(
                         onClick = { showDeleteConfirmation = true },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(CardBackground)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
                             contentDescription = "Delete Investment",
-                            tint = AccentPink,
+                            tint = DeleteRed,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -220,7 +260,22 @@ fun AddInvestmentScreen(
                             .then(if (isSelected) Modifier.shadow(2.dp, RoundedCornerShape(10.dp)) else Modifier)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (isSelected) PopupCardSelectedBackground else ChipBackground)
-                            .clickable { selectedType = type }
+                            .clickable {
+                                selectedType = type
+                                if (!isEditing && !hasUserToggledMaturity) {
+                                    val defaultMaturityEnabled = type.supportsMaturityByDefault
+                                    hasMaturityDate = defaultMaturityEnabled
+                                    if (defaultMaturityEnabled) {
+                                        if (durationMonths <= 0) durationMonths = 24
+                                        if (maturityDate.isBlank()) maturityDate = defaultMaturityStr
+                                        if (interestRateInput.isBlank()) interestRateInput = "6.5"
+                                    } else {
+                                        durationMonths = 0
+                                        maturityDate = ""
+                                        if (interestRateInput == "6.5") interestRateInput = ""
+                                    }
+                                }
+                            }
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(
@@ -281,7 +336,7 @@ fun AddInvestmentScreen(
                 )
             }
 
-            // Row 2: Amount & Duration
+            // Row 2: Amount & Start Date (always applicable regardless of maturity)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -299,20 +354,99 @@ fun AddInvestmentScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                StyledInputField(
-                    value = if (durationMonths > 0) "$durationMonths months" else "",
-                    onValueChange = { input ->
-                        val digits = input.filter { it.isDigit() }
-                        durationMonths = if (digits.isNotEmpty()) digits.toIntOrNull() ?: 12 else 0
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    label = "Duration",
-                    placeholder = "e.g. 12 months",
+                DatePickerInputField(
+                    selectedDate = startDate,
+                    onDateSelected = { startDate = it },
+                    label = "Start date",
+                    placeholder = todayStr,
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            // Row 3: Annual interest rate / Expected Return
+            // Optional Maturity / Target Date Toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBackgroundHighlight)
+                    .clickable {
+                        val next = !hasMaturityDate
+                        hasMaturityDate = next
+                        hasUserToggledMaturity = true
+                        if (next) {
+                            if (durationMonths <= 0) durationMonths = 24
+                            if (maturityDate.isBlank()) maturityDate = defaultMaturityStr
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Has maturity / target date",
+                        color = TextWhite,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (hasMaturityDate) {
+                            "Track tenure and maturity value"
+                        } else {
+                            "Open-ended holding (no fixed maturity)"
+                        },
+                        color = TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+
+                AnimatedToggleSwitch(
+                    checked = hasMaturityDate,
+                    onCheckedChange = { next ->
+                        hasMaturityDate = next
+                        hasUserToggledMaturity = true
+                        if (next) {
+                            if (durationMonths <= 0) durationMonths = 24
+                            if (maturityDate.isBlank()) maturityDate = defaultMaturityStr
+                        }
+                    }
+                )
+            }
+
+            // Duration & Maturity / Target Date (only shown when maturity applies)
+            AnimatedVisibility(
+                visible = hasMaturityDate,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    StyledInputField(
+                        value = if (durationMonths > 0) "$durationMonths months" else "",
+                        onValueChange = { input ->
+                            val digits = input.filter { it.isDigit() }
+                            durationMonths = if (digits.isNotEmpty()) digits.toIntOrNull() ?: 12 else 0
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        label = "Duration",
+                        placeholder = "e.g. 12 months",
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    DatePickerInputField(
+                        selectedDate = maturityDate,
+                        onDateSelected = { maturityDate = it },
+                        label = "Maturity / Target date",
+                        placeholder = defaultMaturityStr,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Annual interest rate / Optional Expected Return
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -325,8 +459,8 @@ fun AddInvestmentScreen(
                         }
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    label = "Annual Return / Rate",
-                    placeholder = "e.g. 6.5",
+                    label = if (hasMaturityDate) "Annual Return / Rate" else "Annual Return (Optional)",
+                    placeholder = if (hasMaturityDate) "e.g. 6.5" else "Optional",
                     trailingText = "% per year",
                     modifier = Modifier.weight(1f)
                 )
@@ -349,34 +483,16 @@ fun AddInvestmentScreen(
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
-                            text = if (selectedType == InvestmentType.FIXED_DEPOSIT) "Simple interest" else "Projected growth",
+                            text = when {
+                                !hasMaturityDate -> "Open-ended"
+                                selectedType == InvestmentType.FIXED_DEPOSIT -> "Simple interest"
+                                else -> "Projected growth"
+                            },
                             color = TextSecondary,
                             fontSize = 13.sp
                         )
                     }
                 }
-            }
-
-            // Row 4: Start Date & Maturity Date
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                DatePickerInputField(
-                    selectedDate = startDate,
-                    onDateSelected = { startDate = it },
-                    label = "Start date",
-                    placeholder = todayStr,
-                    modifier = Modifier.weight(1f)
-                )
-
-                DatePickerInputField(
-                    selectedDate = maturityDate,
-                    onDateSelected = { maturityDate = it },
-                    label = "Maturity / Target date",
-                    placeholder = defaultMaturityStr,
-                    modifier = Modifier.weight(1f)
-                )
             }
         }
 
@@ -395,12 +511,12 @@ fun AddInvestmentScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Investment progress",
+                    text = if (hasMaturityDate) "Investment progress" else "Holding summary",
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
                 Text(
-                    text = "0 / $durationMonths months",
+                    text = if (hasMaturityDate) "0 / $effectiveDuration months" else "Open-ended • No maturity",
                     color = TextMuted,
                     fontSize = 11.sp
                 )
@@ -409,13 +525,17 @@ fun AddInvestmentScreen(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = "Expected maturity / portfolio value",
+                text = if (hasMaturityDate) "Expected maturity / portfolio value" else "Invested principal",
                 color = TextSecondary,
                 fontSize = 13.sp
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%,.2f", expectedMaturityValue)}",
+                text = CurrencyFormatter.formatAmount(
+                    expectedMaturityValue,
+                    AppDataRepository.currencySymbol,
+                    currencyCode = AppDataRepository.currencyCode
+                ),
                 color = TextWhite,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold
@@ -432,7 +552,11 @@ fun AddInvestmentScreen(
                     Text(text = "Principal", color = TextSecondary, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%,.2f", parsedAmount)}",
+                        text = CurrencyFormatter.formatAmount(
+                            parsedAmount,
+                            AppDataRepository.currencySymbol,
+                            currencyCode = AppDataRepository.currencyCode
+                        ),
                         color = TextWhite,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
@@ -440,14 +564,37 @@ fun AddInvestmentScreen(
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(text = "Expected return", color = TextSecondary, fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%,.2f", expectedInterest)}",
-                        color = AccentCyan,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    if (hasMaturityDate) {
+                        Text(text = "Expected return", color = TextSecondary, fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = CurrencyFormatter.formatAmount(
+                                expectedInterest,
+                                AppDataRepository.currencySymbol,
+                                currencyCode = AppDataRepository.currencyCode
+                            ),
+                            color = AccentCyan,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Text(
+                            text = if (parsedRate > 0.0) "Return rate" else "Maturity date",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (parsedRate > 0.0) {
+                                "${String.format(Locale.US, "%.2f", parsedRate)}% p.a."
+                            } else {
+                                "Not applicable"
+                            },
+                            color = if (parsedRate > 0.0) AccentCyan else TextMuted,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
@@ -473,6 +620,14 @@ fun AddInvestmentScreen(
                     if (parsedAmount > 0.0) {
                         val finalName = investmentName.trim().ifEmpty { selectedType.displayName }
                         val finalProvider = providerName.trim().ifEmpty { "Platform" }
+                        val finalDuration = if (hasMaturityDate) durationMonths else 0
+                        val finalMaturityDate = if (hasMaturityDate) maturityDate.ifBlank { defaultMaturityStr } else ""
+                        val finalMaturityValue = if (hasMaturityDate) expectedMaturityValue else parsedAmount
+                        val finalNote = if (hasMaturityDate && finalDuration > 0) {
+                            "${selectedType.displayName} • $finalDuration months"
+                        } else {
+                            "${selectedType.displayName} • Open-ended"
+                        }
                         if (investmentToEdit != null) {
                             AppDataRepository.updateInvestment(
                                 id = investmentToEdit.id,
@@ -481,11 +636,11 @@ fun AddInvestmentScreen(
                                 provider = finalProvider,
                                 amount = parsedAmount,
                                 rate = parsedRate,
-                                duration = durationMonths,
+                                duration = finalDuration,
                                 startDate = startDate.ifBlank { todayStr },
-                                maturityDate = maturityDate.ifBlank { defaultMaturityStr },
-                                maturityValue = expectedMaturityValue,
-                                note = "${selectedType.displayName} • $durationMonths months"
+                                maturityDate = finalMaturityDate,
+                                maturityValue = finalMaturityValue,
+                                note = finalNote
                             )
                         } else {
                             AppDataRepository.addInvestment(
@@ -494,11 +649,11 @@ fun AddInvestmentScreen(
                                 provider = finalProvider,
                                 amount = parsedAmount,
                                 rate = parsedRate,
-                                duration = durationMonths,
+                                duration = finalDuration,
                                 startDate = startDate.ifBlank { todayStr },
-                                maturityDate = maturityDate.ifBlank { defaultMaturityStr },
-                                maturityValue = expectedMaturityValue,
-                                note = "${selectedType.displayName} • $durationMonths months"
+                                maturityDate = finalMaturityDate,
+                                maturityValue = finalMaturityValue,
+                                note = finalNote
                             )
                         }
                         onNavigateBack()

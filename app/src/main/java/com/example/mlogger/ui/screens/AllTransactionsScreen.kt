@@ -10,8 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,14 +52,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.data.ExpenseItem
 import com.example.mlogger.data.SupportedCurrencies
 import com.example.mlogger.ui.components.CardContainer
+import com.example.mlogger.ui.components.CategoryFilterChipsRow
 import com.example.mlogger.ui.components.ExpenseIcons
 import com.example.mlogger.ui.components.ScreenHeader
 import com.example.mlogger.ui.components.StatusBadge
@@ -72,10 +73,9 @@ import com.example.mlogger.ui.theme.AccentPink
 import com.example.mlogger.ui.theme.CardBackground
 import com.example.mlogger.ui.theme.CardBackgroundHighlight
 import com.example.mlogger.ui.theme.CardBorder
-import com.example.mlogger.ui.theme.ChipBackground
-import com.example.mlogger.ui.theme.ChipSelectedBackground
 import com.example.mlogger.ui.theme.DarkBackground
 import com.example.mlogger.ui.theme.DeepBlack
+import com.example.mlogger.ui.theme.DeleteRed
 import com.example.mlogger.ui.theme.InputBorder
 import com.example.mlogger.ui.theme.InputBorderFocused
 import com.example.mlogger.ui.theme.InputBackground
@@ -140,7 +140,7 @@ fun AllTransactionsScreen(
         // Top Header with Back button
         ScreenHeader(
             title = "All Transactions",
-            subtitle = "${filteredExpenses.size} records • ${currencySymbol}${String.format(Locale.US, "%,.2f", totalFilteredSpending)} total",
+            subtitle = "${filteredExpenses.size} records • ${CurrencyFormatter.formatAmount(totalFilteredSpending, currencySymbol)} total",
             onBackClick = onNavigateBack
         )
 
@@ -167,45 +167,15 @@ fun AllTransactionsScreen(
             )
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Category Filter Chips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val chips = listOf<Pair<String, ExpenseCategory?>>(
-                "All" to null,
-                "Essentials" to ExpenseCategory.ESSENTIALS,
-                "Desires" to ExpenseCategory.DESIRES,
-                "Miscellaneous" to ExpenseCategory.MISCELLANEOUS,
-                "Investments" to ExpenseCategory.INVESTMENTS
-            )
+        CategoryFilterChipsRow(
+            selectedCategory = selectedCategoryFilter,
+            onCategorySelected = { selectedCategoryFilter = it }
+        )
 
-            chips.forEach { (label, cat) ->
-                val isSelected = selectedCategoryFilter == cat
-                Box(
-                    modifier = Modifier
-                        .then(if (isSelected) Modifier.shadow(2.dp, RoundedCornerShape(8.dp)) else Modifier)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSelected) PopupCardSelectedBackground else ChipBackground)
-                        .clickable { selectedCategoryFilter = cat }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = label,
-                        color = if (isSelected) TextWhite else TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Multi-Select & Bulk Delete Action Banner
         AnimatedVisibility(
@@ -283,7 +253,6 @@ fun AllTransactionsScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (selectedExpenseIds.isNotEmpty()) AccentPink else CardBackgroundHighlight)
                                 .clickable(enabled = selectedExpenseIds.isNotEmpty()) {
                                     AppDataRepository.deleteExpenses(selectedExpenseIds.toSet())
                                     selectedExpenseIds.clear()
@@ -295,13 +264,13 @@ fun AllTransactionsScreen(
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = "Delete Selected",
-                                    tint = if (selectedExpenseIds.isNotEmpty()) TextWhite else TextMuted,
+                                    tint = if (selectedExpenseIds.isNotEmpty()) TextSecondary else TextMuted,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Delete (${selectedExpenseIds.size})",
-                                    color = if (selectedExpenseIds.isNotEmpty()) TextWhite else TextMuted,
+                                    color = if (selectedExpenseIds.isNotEmpty()) DeleteRed else TextMuted,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -360,14 +329,14 @@ fun AllTransactionsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 if (isWideScreen) {
                     val chunked = filteredExpenses.chunked(2)
                     items(chunked, key = { it.first().id + (it.getOrNull(1)?.id ?: "") }) { pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             pair.forEach { item ->
                                 Box(modifier = Modifier.weight(1f)) {
@@ -496,7 +465,7 @@ fun TransactionItemCard(
         cornerRadius = 14.dp,
         backgroundColor = if (isSelected) PopupCardSelectedBackground else CardBackground,
         borderColor = if (isSelected) PopupCardSelectedBorder else CardBorder,
-        contentPadding = PaddingValues(12.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -511,7 +480,7 @@ fun TransactionItemCard(
                 if (isSelectionMode) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(22.dp)
                             .clip(CircleShape)
                             .background(if (isSelected) PopupCardSelectedBackground else CardBackgroundHighlight),
                         contentAlignment = Alignment.Center
@@ -521,18 +490,18 @@ fun TransactionItemCard(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = "Selected",
                                 tint = TextWhite,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
 
                 // Category Icon Box
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(CardBackgroundHighlight),
                     contentAlignment = Alignment.Center
                 ) {
@@ -540,19 +509,22 @@ fun TransactionItemCard(
                         imageVector = ExpenseIcons.getIconForSubcategory(item.subcategory),
                         contentDescription = null,
                         tint = categoryDotColor,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
 
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = item.merchant.ifBlank { item.subcategory },
                             color = TextWhite,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         StatusBadge(
@@ -561,7 +533,7 @@ fun TransactionItemCard(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
 
                     val dateTimeDisplay = listOf(item.date.trim(), item.timestamp.trim())
                         .filter { it.isNotEmpty() }
@@ -581,21 +553,25 @@ fun TransactionItemCard(
                     Text(
                         text = subtitleParts.joinToString(" • "),
                         color = TextMuted,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
 
                     if (item.note.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
                             text = "\"${item.note}\"",
                             color = TextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     val validityInfo = AppDataRepository.getExpenseValidityInfo(item)
                     if (validityInfo != null) {
-                        Spacer(modifier = Modifier.height(5.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         val validityText = when {
                             validityInfo.isExpired -> "${validityInfo.cycleLabel} • Expired (${validityInfo.validUntilFormatted})"
                             validityInfo.startsInDays > 0 -> "${validityInfo.cycleLabel} • Starts in ${validityInfo.startsInDays}d • Until ${validityInfo.validUntilFormatted}"
@@ -611,32 +587,35 @@ fun TransactionItemCard(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(CardBackgroundHighlight)
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = validityText,
                                 color = badgeColor,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
             // Right side: Total paid amount + amortized daily rate when applicable
             val dailyRate = if (item.isAmortized) AppDataRepository.getExpenseDailyRate(item) else null
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = "$currencySymbol ${String.format(Locale.US, "%.2f", item.amount)}",
+                    text = CurrencyFormatter.formatAmount(item.amount, currencySymbol, spaceAfterSymbol = true),
                     color = TextWhite,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
                 )
                 if (dailyRate != null) {
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "$currencySymbol${String.format(Locale.US, "%.2f", dailyRate)}/day",
+                        text = "${CurrencyFormatter.formatAmount(dailyRate, currencySymbol)}/day",
                         color = AccentCyan,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium

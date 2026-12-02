@@ -25,7 +25,7 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "mlogger_secure.db"
-        private const val DATABASE_VERSION = 2
+        private const val DATABASE_VERSION = 3
 
         const val SETTING_USER_NAME = "user_name"
         const val SETTING_CURRENCY_CODE = "currency_code"
@@ -151,14 +151,23 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
-        if (oldVersion < 2) {
-            ensureColumnExists(db, "expenses", "billing_cycle", "TEXT NOT NULL DEFAULT 'ONE_TIME'")
-            ensureColumnExists(db, "expenses", "coverage_days", "INTEGER NOT NULL DEFAULT 1")
-            ensureColumnExists(db, "expenses", "valid_until", "TEXT NOT NULL DEFAULT ''")
-            ensureColumnExists(db, "pending_extracted_transactions", "billing_cycle", "TEXT NOT NULL DEFAULT 'ONE_TIME'")
-            ensureColumnExists(db, "pending_extracted_transactions", "coverage_days", "INTEGER NOT NULL DEFAULT 1")
-            ensureColumnExists(db, "pending_extracted_transactions", "valid_until", "TEXT NOT NULL DEFAULT ''")
+        ensureSchemaColumns(db)
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            ensureSchemaColumns(db)
         }
+    }
+
+    private fun ensureSchemaColumns(db: SQLiteDatabase) {
+        ensureColumnExists(db, "expenses", "billing_cycle", "TEXT NOT NULL DEFAULT 'ONE_TIME'")
+        ensureColumnExists(db, "expenses", "coverage_days", "INTEGER NOT NULL DEFAULT 1")
+        ensureColumnExists(db, "expenses", "valid_until", "TEXT NOT NULL DEFAULT ''")
+        ensureColumnExists(db, "pending_extracted_transactions", "billing_cycle", "TEXT NOT NULL DEFAULT 'ONE_TIME'")
+        ensureColumnExists(db, "pending_extracted_transactions", "coverage_days", "INTEGER NOT NULL DEFAULT 1")
+        ensureColumnExists(db, "pending_extracted_transactions", "valid_until", "TEXT NOT NULL DEFAULT ''")
     }
 
     private fun ensureColumnExists(db: SQLiteDatabase, table: String, column: String, definition: String) {
@@ -470,6 +479,20 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     fun deleteInvestment(id: String) {
         writableDatabase.delete("investments", "id = ?", arrayOf(id))
+    }
+
+    fun deleteInvestments(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                db.delete("investments", "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun replaceAllInvestments(items: List<InvestmentItem>) {

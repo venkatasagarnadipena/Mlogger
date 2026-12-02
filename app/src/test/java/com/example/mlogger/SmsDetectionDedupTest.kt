@@ -127,4 +127,37 @@ class SmsDetectionDedupTest {
         assertEquals(1, added.size)
         assertEquals(1, AppDataRepository.pendingExtractedTransactions.size)
     }
+
+    @Test
+    fun testApprovePendingTransactionByIdIsAtomicAndIdempotent() {
+        val tx = FinancialTextParser.parseSms(
+            "HDFCBK",
+            "A/c XX1234 debited by Rs.220.00 on 01-Dec-26 to Zomato. UTR: 433577665544"
+        )!!
+        assertTrue(AppDataRepository.addPendingExtractedTransaction(tx))
+        assertEquals(1, AppDataRepository.pendingExtractedTransactions.size)
+
+        val approved = AppDataRepository.approvePendingTransactionById(tx.id)
+        assertNotNull("First approval should succeed", approved)
+        assertEquals(220.0, approved!!.amount, 0.001)
+        assertEquals(0, AppDataRepository.pendingExtractedTransactions.size)
+        assertEquals(1, AppDataRepository.expenses.size)
+
+        val secondAttempt = AppDataRepository.approvePendingTransactionById(tx.id)
+        assertEquals(null, secondAttempt)
+        assertEquals("Second tap must not duplicate expense", 1, AppDataRepository.expenses.size)
+    }
+
+    @Test
+    fun testRemovePendingExtractedTransactionReturnsAccurateStatus() {
+        val tx = FinancialTextParser.parseSms(
+            "HDFCBK",
+            "A/c XX1234 debited by Rs.99.00 on 01-Dec-26 to Swiggy. UTR: 433500112233"
+        )!!
+        assertTrue(AppDataRepository.addPendingExtractedTransaction(tx))
+
+        assertTrue(AppDataRepository.removePendingExtractedTransaction(tx.id))
+        assertEquals(0, AppDataRepository.pendingExtractedTransactions.size)
+        assertFalse(AppDataRepository.removePendingExtractedTransaction(tx.id))
+    }
 }

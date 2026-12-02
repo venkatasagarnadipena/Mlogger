@@ -105,6 +105,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.data.ExtractedTransaction
 import com.example.mlogger.data.ExtractionSource
@@ -131,6 +132,7 @@ import com.example.mlogger.ui.theme.ChipBackground
 import com.example.mlogger.ui.theme.ChipSelectedBackground
 import com.example.mlogger.ui.theme.DarkBackground
 import com.example.mlogger.ui.theme.DeepBlack
+import com.example.mlogger.ui.theme.DeleteRed
 import com.example.mlogger.ui.theme.MLoggerTheme
 import com.example.mlogger.ui.theme.PopupCardSelectedBackground
 import com.example.mlogger.ui.theme.PopupCardSelectedBorder
@@ -599,7 +601,7 @@ fun SmartImportReviewScreen(
                     }
 
                     Text(
-                        text = "$selectedCount selected • $currency${String.format(Locale.US, "%.2f", totalAmount)}",
+                        text = "$selectedCount selected • ${CurrencyFormatter.formatAmount(totalAmount, currency)}",
                         color = TextWhite,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -676,6 +678,7 @@ fun SmartImportReviewScreen(
                             onEditClick = { editingTransaction = item },
                             onDeleteClick = {
                                 AppDataRepository.removePendingExtractedTransaction(item.id)
+                                com.example.mlogger.services.TransactionNotificationHelper.cancelNotification(context, item.id)
                                 selectedItemIds.remove(item.id)
                             }
                         )
@@ -713,18 +716,43 @@ fun SmartImportReviewScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SecondaryActionButton(
-                            text = "Discard",
-                            icon = Icons.Default.DeleteOutline,
-                            enabled = selectedCount > 0,
+                        Button(
                             onClick = {
                                 val idsToDiscard = filteredList.filter { selectedItemIds.contains(it.id) }.map { it.id }
-                                idsToDiscard.forEach { AppDataRepository.removePendingExtractedTransaction(it) }
+                                idsToDiscard.forEach {
+                                    AppDataRepository.removePendingExtractedTransaction(it)
+                                    com.example.mlogger.services.TransactionNotificationHelper.cancelNotification(context, it)
+                                }
                                 selectedItemIds.removeAll(idsToDiscard.toSet())
                                 Toast.makeText(context, "Discarded ${idsToDiscard.size} transaction(s)", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.weight(0.35f)
-                        )
+                            enabled = selectedCount > 0,
+                            modifier = Modifier
+                                .weight(0.35f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            elevation = null,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = DeleteRed,
+                                disabledContainerColor = Color.Transparent,
+                                disabledContentColor = TextDisabled
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = if (selectedCount > 0) TextSecondary else TextDisabled,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Discard",
+                                color = if (selectedCount > 0) DeleteRed else TextDisabled,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
 
                         PrimaryActionButton(
                             text = if (selectedCount > 0) "Approve & Save ($selectedCount)" else "Approve & Save",
@@ -734,6 +762,9 @@ fun SmartImportReviewScreen(
                                 val toApprove = filteredList.filter { selectedItemIds.contains(it.id) }
                                 if (toApprove.isNotEmpty()) {
                                     AppDataRepository.approveAndSaveExtractedTransactions(toApprove)
+                                    toApprove.forEach {
+                                        com.example.mlogger.services.TransactionNotificationHelper.cancelNotification(context, it.id)
+                                    }
                                     selectedItemIds.removeAll(toApprove.map { it.id }.toSet())
                                     Toast.makeText(context, "Saved ${toApprove.size} transactions to your records!", Toast.LENGTH_SHORT).show()
                                     if (AppDataRepository.pendingExtractedTransactions.isEmpty()) {
@@ -787,6 +818,7 @@ fun SmartImportReviewScreen(
                 },
                 onDeleteExtracted = { id ->
                     AppDataRepository.removePendingExtractedTransaction(id)
+                    com.example.mlogger.services.TransactionNotificationHelper.cancelNotification(context, id)
                     selectedItemIds.remove(id)
                     editingTransaction = null
                     Toast.makeText(context, "Transaction discarded", Toast.LENGTH_SHORT).show()
@@ -1065,7 +1097,7 @@ fun ExtractedTransactionItemCard(
                 Spacer(modifier = Modifier.width(6.dp))
 
                 Text(
-                    text = "${if (transaction.type == TransactionType.CREDIT) "+" else ""}$currencySymbol${String.format(Locale.US, "%.2f", transaction.amount)}",
+                    text = "${if (transaction.type == TransactionType.CREDIT) "+" else ""}${CurrencyFormatter.formatAmount(transaction.amount, currencySymbol)}",
                     color = if (transaction.type == TransactionType.CREDIT) AccentGreen else TextWhite,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -1172,7 +1204,7 @@ fun ExtractedTransactionItemCard(
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
                             contentDescription = "Dismiss",
-                            tint = TextMuted,
+                            tint = DeleteRed,
                             modifier = Modifier.size(16.dp)
                         )
                     }

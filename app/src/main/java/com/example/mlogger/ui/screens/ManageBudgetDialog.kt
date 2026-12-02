@@ -40,6 +40,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.SupportedCurrencies
 import com.example.mlogger.ui.components.CardContainer
 import com.example.mlogger.ui.components.PrimaryActionButton
@@ -53,6 +54,7 @@ import com.example.mlogger.ui.theme.CardBackground
 import com.example.mlogger.ui.theme.CardBackgroundHighlight
 import com.example.mlogger.ui.theme.CardBorder
 import com.example.mlogger.ui.theme.DeepBlack
+import com.example.mlogger.ui.theme.DeleteRed
 import com.example.mlogger.ui.theme.MLoggerTheme
 import com.example.mlogger.ui.theme.PopupCardSelectedBackground
 import com.example.mlogger.ui.theme.PopupCardSelectedBorder
@@ -241,7 +243,7 @@ fun ManagePlansDialog(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = if (plan.initialPurse > 0)
-                                        "Purse: ${planCurrency.symbol}${String.format(Locale.US, "%.2f", plan.initialPurse)} (${plan.currencyCode})"
+                                        "Purse: ${CurrencyFormatter.formatAmount(plan.initialPurse, planCurrency.symbol, currencyCode = plan.currencyCode)} (${plan.currencyCode})"
                                     else "Purse: Not set",
                                     color = TextSecondary,
                                     fontSize = 12.sp
@@ -273,7 +275,7 @@ fun ManagePlansDialog(
                                         Icon(
                                             imageVector = Icons.Default.DeleteOutline,
                                             contentDescription = "Delete Plan",
-                                            tint = TextMuted,
+                                            tint = DeleteRed,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }

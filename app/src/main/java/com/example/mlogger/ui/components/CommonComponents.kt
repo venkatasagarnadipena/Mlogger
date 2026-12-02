@@ -10,7 +10,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.ui.theme.AccentCyan
 import com.example.mlogger.ui.theme.AccentOrange
 import com.example.mlogger.ui.theme.AccentPink
@@ -85,9 +88,11 @@ import com.example.mlogger.ui.theme.CardBackground
 import com.example.mlogger.ui.theme.CardBackgroundElevated
 import com.example.mlogger.ui.theme.CardBackgroundHighlight
 import com.example.mlogger.ui.theme.CardBorder
+import com.example.mlogger.ui.theme.ChipBackground
 import com.example.mlogger.ui.theme.ChipSelectedBackground
 import com.example.mlogger.ui.theme.DarkBackground
 import com.example.mlogger.ui.theme.DeepBlack
+import com.example.mlogger.ui.theme.DeleteRed
 import com.example.mlogger.ui.theme.InputBorder
 import com.example.mlogger.ui.theme.InputBorderFocused
 import com.example.mlogger.ui.theme.InputBackground
@@ -1087,16 +1092,13 @@ fun DeleteInvestmentConfirmationDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(AccentPink.copy(alpha = 0.15f)),
+                    modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
                         contentDescription = null,
-                        tint = AccentPink,
+                        tint = DeleteRed,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1146,18 +1148,70 @@ fun DeleteInvestmentConfirmationDialog(
                             .weight(1f)
                             .height(48.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentPink
+                            containerColor = Color.Transparent,
+                            contentColor = DeleteRed
                         ),
+                        elevation = null,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
                             text = "Delete",
-                            color = DeepBlack,
+                            color = DeleteRed,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun CategoryFilterChipsRow(
+    selectedCategory: ExpenseCategory?,
+    onCategorySelected: (ExpenseCategory?) -> Unit,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 16.dp
+) {
+    val chips = listOf(
+        "All" to null,
+        "Essentials" to ExpenseCategory.ESSENTIALS,
+        "Desires" to ExpenseCategory.DESIRES,
+        "Miscellaneous" to ExpenseCategory.MISCELLANEOUS,
+        "Investments" to ExpenseCategory.INVESTMENTS
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = horizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        chips.forEach { (label, category) ->
+            val isSelected = selectedCategory == category
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .then(if (isSelected) Modifier.shadow(2.dp, RoundedCornerShape(10.dp)) else Modifier)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSelected) PopupCardSelectedBackground else ChipBackground)
+                    .clickable {
+                        onCategorySelected(if (isSelected && category != null) null else category)
+                    }
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
+            ) {
+                if (category != null) {
+                    CategoryDot(color = category.color, size = 6.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = label,
+                    color = if (isSelected) TextWhite else TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                )
             }
         }
     }

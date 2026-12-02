@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.Plan
 import com.example.mlogger.data.PlanType
 import com.example.mlogger.data.SupportedCurrencies
@@ -78,6 +79,7 @@ import com.example.mlogger.ui.theme.CardBorder
 import com.example.mlogger.ui.theme.ChipBackground
 import com.example.mlogger.ui.theme.ChipSelectedBackground
 import com.example.mlogger.ui.theme.DarkBackground
+import com.example.mlogger.ui.theme.DeleteRed
 import com.example.mlogger.ui.theme.DividerColor
 import com.example.mlogger.ui.theme.InputBorder
 import com.example.mlogger.ui.theme.InputBorderFocused
@@ -99,17 +101,17 @@ fun CreatePlanScreen(
     val scrollState = rememberScrollState()
     val isEditing = planToEdit != null
 
-    var planName by remember { mutableStateOf(planToEdit?.name ?: "") }
-    var selectedPlanType by remember { mutableStateOf(planToEdit?.planType ?: PlanType.MONTHLY) }
+    var planName by remember(planToEdit) { mutableStateOf(planToEdit?.name ?: "") }
+    var selectedPlanType by remember(planToEdit) { mutableStateOf(planToEdit?.planType ?: PlanType.MONTHLY) }
 
     val months = listOf(
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"
     )
-    var selectedMonth by remember { mutableStateOf(planToEdit?.targetMonth ?: AppDataRepository.currentMonthName) }
-    var selectedYear by remember { mutableIntStateOf(planToEdit?.targetYear ?: AppDataRepository.currentYear) }
+    var selectedMonth by remember(planToEdit) { mutableStateOf(planToEdit?.targetMonth ?: AppDataRepository.currentMonthName) }
+    var selectedYear by remember(planToEdit) { mutableIntStateOf(planToEdit?.targetYear ?: AppDataRepository.currentYear) }
 
-    var selectedCurrency by remember {
+    var selectedCurrency by remember(planToEdit) {
         mutableStateOf(
             if (planToEdit != null) {
                 SupportedCurrencies.all.firstOrNull { it.code == planToEdit.currencyCode }
@@ -121,7 +123,7 @@ fun CreatePlanScreen(
     }
     var currencyDropdownExpanded by remember { mutableStateOf(false) }
 
-    var targetBudgetInput by remember {
+    var targetBudgetInput by remember(planToEdit) {
         mutableStateOf(
             if (planToEdit != null && planToEdit.initialPurse > 0)
                 String.format(Locale.US, "%.2f", planToEdit.initialPurse)
@@ -131,36 +133,18 @@ fun CreatePlanScreen(
 
     val parsedBudget by remember(targetBudgetInput, selectedCurrency) {
         derivedStateOf {
-            targetBudgetInput.replace(",", "").replace(selectedCurrency.symbol, "").replace("$", "").trim().toDoubleOrNull() ?: 600.0
+            targetBudgetInput.replace(",", "").replace(selectedCurrency.symbol, "").replace("$", "").trim().toDoubleOrNull() ?: 0.0
         }
     }
 
-    val initEssPct = remember(planToEdit) {
-        if (planToEdit != null && planToEdit.initialPurse > 0 && planToEdit.essentialsBudget > 0)
-            (planToEdit.essentialsBudget / planToEdit.initialPurse * 100.0).coerceIn(0.0, 100.0)
-        else 50.0
-    }
-    val initDesPct = remember(planToEdit) {
-        if (planToEdit != null && planToEdit.initialPurse > 0 && planToEdit.desiresBudget > 0)
-            (planToEdit.desiresBudget / planToEdit.initialPurse * 100.0).coerceIn(0.0, 100.0)
-        else 25.0
-    }
-    val initMiscPct = remember(planToEdit) {
-        if (planToEdit != null && planToEdit.initialPurse > 0 && planToEdit.miscellaneousBudget > 0)
-            (planToEdit.miscellaneousBudget / planToEdit.initialPurse * 100.0).coerceIn(0.0, 100.0)
-        else if (planToEdit != null) 0.0
-        else 10.0
-    }
-    val initInvPct = remember(planToEdit) {
-        if (planToEdit != null && planToEdit.initialPurse > 0 && planToEdit.investmentsAllocation > 0)
-            (planToEdit.investmentsAllocation / planToEdit.initialPurse * 100.0).coerceIn(0.0, 100.0)
-        else 15.0
+    val initialDistribution = remember(planToEdit) {
+        AppDataRepository.getPlanBudgetDistribution(planToEdit)
     }
 
-    var essentialsPercent by remember { mutableDoubleStateOf(initEssPct) }
-    var desiresPercent by remember { mutableDoubleStateOf(initDesPct) }
-    var miscellaneousPercent by remember { mutableDoubleStateOf(initMiscPct) }
-    var investmentsPercent by remember { mutableDoubleStateOf(initInvPct) }
+    var essentialsPercent by remember(planToEdit) { mutableDoubleStateOf(initialDistribution.essentialsPercent) }
+    var desiresPercent by remember(planToEdit) { mutableDoubleStateOf(initialDistribution.desiresPercent) }
+    var miscellaneousPercent by remember(planToEdit) { mutableDoubleStateOf(initialDistribution.miscellaneousPercent) }
+    var investmentsPercent by remember(planToEdit) { mutableDoubleStateOf(initialDistribution.investmentsPercent) }
 
     val totalAllocatedPercent by remember(essentialsPercent, desiresPercent, miscellaneousPercent, investmentsPercent) {
         derivedStateOf { essentialsPercent + desiresPercent + miscellaneousPercent + investmentsPercent }
@@ -219,15 +203,12 @@ fun CreatePlanScreen(
                     {
                         IconButton(
                             onClick = { showDeleteConfirmationDialog = true },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(AccentPink.copy(alpha = 0.15f))
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
                                 contentDescription = "Delete Plan",
-                                tint = AccentPink,
+                                tint = DeleteRed,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -804,7 +785,7 @@ fun PlanCategoryRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "$currencySymbol${String.format(Locale.US, "%,.0f", amount)}",
+                text = CurrencyFormatter.formatAmount(amount, currencySymbol, decimals = 0),
                 color = TextWhite,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
@@ -820,10 +801,17 @@ fun PlanCategoryRow(
                         .size(24.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(CardBackgroundHighlight)
-                        .clickable { onPercentChange((percent - 5.0).coerceAtLeast(0.0)) },
+                        .clickable(enabled = percent > 0.0) {
+                            onPercentChange((percent - 5.0).coerceAtLeast(0.0))
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("-", color = TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "-",
+                        color = if (percent > 0.0) TextSecondary else TextMuted.copy(alpha = 0.4f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 // Clickable percentage badge
@@ -835,7 +823,11 @@ fun PlanCategoryRow(
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    val formatted = if (percent % 1.0 == 0.0) "${percent.toInt()}%" else String.format(Locale.US, "%.1f%%", percent)
+                    val formatted = if (percent % 1.0 == 0.0) {
+                        "${percent.toInt()}%"
+                    } else {
+                        "${String.format(Locale.US, "%.2f", percent).trimEnd('0').trimEnd('.')}%"
+                    }
                     Text(
                         text = formatted,
                         color = TextWhite,
@@ -850,10 +842,17 @@ fun PlanCategoryRow(
                         .size(24.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(CardBackgroundHighlight)
-                        .clickable { onPercentChange((percent + 5.0).coerceAtMost(100.0)) },
+                        .clickable(enabled = percent < 100.0) {
+                            onPercentChange((percent + 5.0).coerceAtMost(100.0))
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("+", color = TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "+",
+                        color = if (percent < 100.0) TextSecondary else TextMuted.copy(alpha = 0.4f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -867,10 +866,10 @@ fun EditCategoryPercentDialog(
     onDismissRequest: () -> Unit,
     onSavePercent: (Double) -> Unit
 ) {
-    var percentText by remember {
+    var percentText by remember(categoryName, initialPercent) {
         mutableStateOf(
             if (initialPercent % 1.0 == 0.0) initialPercent.toInt().toString()
-            else String.format(Locale.US, "%.1f", initialPercent)
+            else String.format(Locale.US, "%.2f", initialPercent).trimEnd('0').trimEnd('.')
         )
     }
 
@@ -901,7 +900,7 @@ fun EditCategoryPercentDialog(
             OutlinedTextField(
                 value = percentText,
                 onValueChange = { input ->
-                    if (input.isEmpty() || input.all { it.isDigit() || it == '.' }) {
+                    if (input.isEmpty() || (input.count { it == '.' } <= 1 && input.all { it.isDigit() || it == '.' })) {
                         percentText = input
                     }
                 },
@@ -939,7 +938,11 @@ fun EditCategoryPercentDialog(
                 PrimaryActionButton(
                     text = "Set",
                     onClick = {
-                        val parsed = percentText.toDoubleOrNull() ?: initialPercent
+                        val parsed = if (percentText.isBlank()) {
+                            0.0
+                        } else {
+                            percentText.toDoubleOrNull() ?: initialPercent
+                        }
                         val clamped = parsed.coerceIn(0.0, 100.0)
                         onSavePercent(clamped)
                     },
@@ -963,20 +966,17 @@ fun DeletePlanConfirmationDialog(
                 .padding(horizontal = 8.dp),
             cornerRadius = 20.dp,
             backgroundColor = CardBackgroundHighlight,
-            borderColor = AccentPink.copy(alpha = 0.5f)
+            borderColor = CardBorder
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(AccentPink.copy(alpha = 0.15f)),
+                    modifier = Modifier.size(36.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
                         contentDescription = null,
-                        tint = AccentPink,
+                        tint = DeleteRed,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -1014,13 +1014,12 @@ fun DeletePlanConfirmationDialog(
                         .weight(1f)
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(AccentPink)
                         .clickable { onConfirmDelete() },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "Delete Plan",
-                        color = TextWhite,
+                        color = DeleteRed,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )

@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.DaySpending
 import com.example.mlogger.data.InvestmentType
 import com.example.mlogger.data.QuarterSpending
@@ -213,7 +214,12 @@ fun MonthlyCategoryChart(
                     verticalArrangement = Arrangement.Bottom
                 ) {
                     Text(
-                        text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%.0f", amount)}",
+                        text = CurrencyFormatter.formatAmount(
+                            amount = amount,
+                            currencySymbol = AppDataRepository.currencySymbol,
+                            decimals = 0,
+                            currencyCode = AppDataRepository.currencyCode
+                        ),
                         color = if (amount > 0) TextWhite else TextMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -274,7 +280,12 @@ fun YearlyQuarterlyChart(
                         .fillMaxHeight()
                 ) {
                     Text(
-                        text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%.0f", totalQuarter)}",
+                        text = CurrencyFormatter.formatAmount(
+                            amount = totalQuarter,
+                            currencySymbol = AppDataRepository.currencySymbol,
+                            decimals = 0,
+                            currencyCode = AppDataRepository.currencyCode
+                        ),
                         color = if (totalQuarter > 0) TextWhite else TextMuted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold
@@ -385,7 +396,7 @@ fun InvestmentsDistributionChart(
                 )
             }
             Text(
-                text = "$currencySymbol${String.format(Locale.US, "%,.2f", totalInvested)}",
+                text = CurrencyFormatter.formatAmount(totalInvested, currencySymbol),
                 color = AccentCyan,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
@@ -412,7 +423,7 @@ fun InvestmentsDistributionChart(
                 }
                 if (expectedReturns > 0.0) {
                     Text(
-                        text = "Projected gain: +$currencySymbol${String.format(Locale.US, "%,.0f", expectedReturns)}${if (averageReturnRate > 0) " (${String.format(Locale.US, "%.1f", averageReturnRate)}% avg)" else ""}",
+                        text = "Projected gain: +${CurrencyFormatter.formatAmount(expectedReturns, currencySymbol, decimals = 0)}${if (averageReturnRate > 0) " (${String.format(Locale.US, "%.1f", averageReturnRate)}% avg)" else ""}",
                         color = AccentGreen,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -502,7 +513,7 @@ fun InvestmentsDistributionChart(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "$currencySymbol${String.format(Locale.US, "%,.2f", breakdown.totalAmount)}",
+                                text = CurrencyFormatter.formatAmount(breakdown.totalAmount, currencySymbol),
                                 color = TextWhite,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -555,7 +566,7 @@ fun SpentVsInvestedOverviewCard(
                 )
             }
             Text(
-                text = "$currencySymbol${String.format(Locale.US, "%,.2f", spentAmount + investedAmount)}",
+                text = CurrencyFormatter.formatAmount(spentAmount + investedAmount, currencySymbol),
                 color = TextWhite,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
@@ -616,7 +627,7 @@ fun SpentVsInvestedOverviewCard(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "$currencySymbol${String.format(Locale.US, "%,.2f", spentAmount)}",
+                    text = CurrencyFormatter.formatAmount(spentAmount, currencySymbol),
                     color = TextWhite,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -647,7 +658,7 @@ fun SpentVsInvestedOverviewCard(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "$currencySymbol${String.format(Locale.US, "%,.2f", investedAmount)}",
+                    text = CurrencyFormatter.formatAmount(investedAmount, currencySymbol),
                     color = AccentCyan,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -714,7 +725,11 @@ fun BudgetPaceRow(
         Spacer(modifier = Modifier.width(12.dp))
 
         Text(
-            text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%.2f", amount)}",
+            text = CurrencyFormatter.formatAmount(
+                amount = amount,
+                currencySymbol = AppDataRepository.currencySymbol,
+                currencyCode = AppDataRepository.currencyCode
+            ),
             color = TextWhite,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold

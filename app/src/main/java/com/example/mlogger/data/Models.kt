@@ -53,15 +53,19 @@ enum class ExpenseCategory(val displayName: String, val color: Color) {
     INVESTMENTS("Investments", AccentCyan)
 }
 
-enum class InvestmentType(val displayName: String, val color: Color = AccentCyan) {
-    FIXED_DEPOSIT("Fixed Deposit", Color(0xFFFFD700)),
-    SAVINGS_ACCOUNT("Savings Account", Color(0xFF4DD0E1)),
-    STOCKS("Stocks", AccentCyan),
-    BONDS("Bonds", Color(0xFFB388FF)),
-    FUNDS("Mutual Funds", Color(0xFF69F0AE)),
-    CRYPTO("Crypto", Color(0xFFFF9100)),
-    GOLD("Gold", Color(0xFFFFC107)),
-    OTHER("Other", Color(0xFF80CBC4))
+enum class InvestmentType(
+    val displayName: String,
+    val color: Color = AccentCyan,
+    val supportsMaturityByDefault: Boolean = false
+) {
+    FIXED_DEPOSIT("Fixed Deposit", Color(0xFFFFD700), supportsMaturityByDefault = true),
+    SAVINGS_ACCOUNT("Savings Account", Color(0xFF4DD0E1), supportsMaturityByDefault = false),
+    STOCKS("Stocks", AccentCyan, supportsMaturityByDefault = false),
+    BONDS("Bonds", Color(0xFFB388FF), supportsMaturityByDefault = true),
+    FUNDS("Mutual Funds", Color(0xFF69F0AE), supportsMaturityByDefault = false),
+    CRYPTO("Crypto", Color(0xFFFF9100), supportsMaturityByDefault = false),
+    GOLD("Gold", Color(0xFFFFC107), supportsMaturityByDefault = false),
+    OTHER("Other", Color(0xFF80CBC4), supportsMaturityByDefault = false)
 }
 
 enum class PlanType(val displayName: String) {

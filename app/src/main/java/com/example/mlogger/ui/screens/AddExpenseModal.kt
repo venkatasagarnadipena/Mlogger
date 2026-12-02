@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mlogger.data.AppDataRepository
 import com.example.mlogger.data.BillingCycle
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.data.ExpenseItem
 import com.example.mlogger.data.ExtractedTransaction
@@ -61,6 +62,7 @@ import com.example.mlogger.ui.theme.AccentPurple
 import com.example.mlogger.ui.theme.CardBackground
 import com.example.mlogger.ui.theme.CardBackgroundHighlight
 import com.example.mlogger.ui.theme.CardBorder
+import com.example.mlogger.ui.theme.DeleteRed
 import com.example.mlogger.ui.theme.DividerColor
 import com.example.mlogger.ui.theme.InputBorder
 import com.example.mlogger.ui.theme.InputBorderFocused
@@ -255,7 +257,7 @@ fun AddExpenseModal(
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
                             contentDescription = "Delete Transaction",
-                            tint = AccentPink,
+                            tint = DeleteRed,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -545,7 +547,7 @@ fun AddExpenseModal(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${AppDataRepository.currencySymbol}${String.format(Locale.US, "%.2f", dailySharePreview)} / day",
+                                text = "${CurrencyFormatter.formatAmount(dailySharePreview, AppDataRepository.currencySymbol, currencyCode = AppDataRepository.currencyCode)} / day",
                                 color = AccentCyan,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold

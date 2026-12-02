@@ -4,6 +4,7 @@ import com.example.mlogger.data.AppDataRepository
 import com.example.mlogger.data.BillingCycle
 import com.example.mlogger.data.ExpenseCategory
 import com.example.mlogger.data.ExpenseItem
+import com.example.mlogger.data.InvestmentType
 import com.example.mlogger.data.Plan
 import com.example.mlogger.data.PlanType
 import org.junit.After
@@ -242,7 +243,7 @@ class ExpenseAmortizationTest {
     }
 
     @Test
-    fun testWeeklyAndYearlyAnalyticsDistributeAmortizedAmountsSmoothly() {
+    fun testWeeklyAndYearlyAnalyticsDistributeAmortizedAmountsSmoothlyUpToReferenceDate() {
         AppDataRepository.addExpense(
             category = ExpenseCategory.MISCELLANEOUS,
             subcategory = "Maintenance",
@@ -254,34 +255,45 @@ class ExpenseAmortizationTest {
             billingCycle = BillingCycle.YEARLY
         )
 
-        val weekly = AppDataRepository.getWeeklySpending()
-        val weeklySum = weekly.sumOf { it.miscellaneous }
-        assertEquals(3650.0, weeklySum, 0.01)
-        // Dec 1, 2026 is Tuesday; 365 = 52*7 + 1 -> Tuesday has 530, others have 520
-        assertEquals(530.0, weekly.first { it.dayLabel == "Tue" }.miscellaneous, 0.01)
-        assertEquals(520.0, weekly.first { it.dayLabel == "Mon" }.miscellaneous, 0.01)
+        // When viewed on Dec 2, 2026, only Dec 1 (Tue) and Dec 2 (Wed) are included (future days excluded)
+        val dec2 = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 2)
+        val weeklyDec2 = AppDataRepository.getWeeklySpending(referenceDay = dec2)
+        assertEquals(20.0, weeklyDec2.sumOf { it.miscellaneous }, 0.01)
+        assertEquals(10.0, weeklyDec2.first { it.dayLabel == "Tue" }.miscellaneous, 0.01)
+        assertEquals(10.0, weeklyDec2.first { it.dayLabel == "Wed" }.miscellaneous, 0.01)
 
-        val yearly = AppDataRepository.getYearlySpending()
-        val yearlySum = yearly.sumOf { it.amount }
-        assertEquals(3650.0, yearlySum, 0.01)
-        assertEquals(900.0, yearly.first { it.quarterLabel == "Jan-Mar" }.amount, 0.01)
-        assertEquals(910.0, yearly.first { it.quarterLabel == "Apr-Jun" }.amount, 0.01)
-        assertEquals(920.0, yearly.first { it.quarterLabel == "Jul-Sep" }.amount, 0.01)
-        assertEquals(920.0, yearly.first { it.quarterLabel == "Oct-Dec" }.amount, 0.01)
+        val yearlyDec2 = AppDataRepository.getYearlySpending(referenceDay = dec2)
+        assertEquals(20.0, yearlyDec2.sumOf { it.amount }, 0.01)
+        assertEquals(20.0, yearlyDec2.first { it.quarterLabel == "Oct-Dec" }.amount, 0.01)
+        assertEquals(0.0, yearlyDec2.first { it.quarterLabel == "Jan-Mar" }.amount, 0.01)
+
+        // Once the full year completes (Nov 30, 2027), all 365 days distribute smoothly
+        val nov30NextYear = AppDataRepository.toEpochDay(2027, Calendar.NOVEMBER, 30)
+        val weeklyFull = AppDataRepository.getWeeklySpending(referenceDay = nov30NextYear)
+        assertEquals(3650.0, weeklyFull.sumOf { it.miscellaneous }, 0.01)
+        // Dec 1, 2026 is Tuesday; 365 = 52*7 + 1 -> Tuesday has 530, others have 520
+        assertEquals(530.0, weeklyFull.first { it.dayLabel == "Tue" }.miscellaneous, 0.01)
+        assertEquals(520.0, weeklyFull.first { it.dayLabel == "Mon" }.miscellaneous, 0.01)
+
+        val yearlyFull = AppDataRepository.getYearlySpending(referenceDay = nov30NextYear)
+        assertEquals(3650.0, yearlyFull.sumOf { it.amount }, 0.01)
+        assertEquals(900.0, yearlyFull.first { it.quarterLabel == "Jan-Mar" }.amount, 0.01)
+        assertEquals(910.0, yearlyFull.first { it.quarterLabel == "Apr-Jun" }.amount, 0.01)
+        assertEquals(920.0, yearlyFull.first { it.quarterLabel == "Jul-Sep" }.amount, 0.01)
+        assertEquals(920.0, yearlyFull.first { it.quarterLabel == "Oct-Dec" }.amount, 0.01)
     }
 
     @Test
-    fun testPeriodExpensesAnalyticsRespectsDailyMonthlyYearlyAmortization() {
-        val todayCal = Calendar.getInstance()
-        val startDateStr = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US).format(todayCal.time)
-        val todayEpoch = AppDataRepository.toEpochDay(todayCal.time)
+    fun testPeriodExpensesAnalyticsRespectsDailyMonthlyYearlyUpToCurrentDate() {
+        val dec1 = "Dec 1, 2026"
+        val dec5Epoch = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 5)
 
-        // Yearly subscription of ₹3,650 starting today
+        // Yearly subscription of ₹3,650 starting Dec 1, 2026
         AppDataRepository.addExpense(
             category = ExpenseCategory.DESIRES,
             subcategory = "Entertainment",
             amount = 3650.0,
-            date = startDateStr,
+            date = dec1,
             merchant = "",
             note = "Annual OTT",
             paymentMethod = "UPI / QR",
@@ -292,29 +304,161 @@ class ExpenseAmortizationTest {
         val saved = AppDataRepository.expenses.first()
         val expectedDaily = 3650.0 / saved.coverageDays.toDouble()
 
-        val dailyDay0 = AppDataRepository.getPeriodExpenses(com.example.mlogger.data.AnalyticsTimeframe.DAILY, dayOffset = 0)
-        val dailyDay1 = AppDataRepository.getPeriodExpenses(com.example.mlogger.data.AnalyticsTimeframe.DAILY, dayOffset = 1)
+        // Today (Dec 5) and past days return daily share; tomorrow (dayOffset = 1) is future and excluded
+        val dailyDay0 = AppDataRepository.getPeriodExpenses(
+            com.example.mlogger.data.AnalyticsTimeframe.DAILY,
+            dayOffset = 0,
+            referenceDay = dec5Epoch
+        )
+        val dailyDayMinus1 = AppDataRepository.getPeriodExpenses(
+            com.example.mlogger.data.AnalyticsTimeframe.DAILY,
+            dayOffset = -1,
+            referenceDay = dec5Epoch
+        )
+        val dailyDay1 = AppDataRepository.getPeriodExpenses(
+            com.example.mlogger.data.AnalyticsTimeframe.DAILY,
+            dayOffset = 1,
+            referenceDay = dec5Epoch
+        )
         assertEquals(1, dailyDay0.size)
-        assertEquals(1, dailyDay1.size)
+        assertEquals(1, dailyDayMinus1.size)
+        assertTrue(dailyDay1.isEmpty())
         assertEquals(expectedDaily, dailyDay0.first().amount, 0.01)
-        assertEquals(expectedDaily, dailyDay1.first().amount, 0.01)
+        assertEquals(expectedDaily, dailyDayMinus1.first().amount, 0.01)
 
-        // Monthly view for current month should reflect only remaining days in this month from startDate
-        val curYear = todayCal.get(Calendar.YEAR)
-        val curMonth = todayCal.get(Calendar.MONTH)
-        val monthEnd = AppDataRepository.toEpochDay(curYear, curMonth, 1) +
-            todayCal.getActualMaximum(Calendar.DAY_OF_MONTH) - 1
-        val expectedMonthDays = (monthEnd - todayEpoch + 1).toInt()
-        val monthly = AppDataRepository.getPeriodExpenses(com.example.mlogger.data.AnalyticsTimeframe.MONTHLY, monthOffset = 0)
+        // Monthly and Yearly views on Dec 5 must only include Dec 1..Dec 5 (5 days), excluding Dec 6..31
+        val monthly = AppDataRepository.getPeriodExpenses(
+            com.example.mlogger.data.AnalyticsTimeframe.MONTHLY,
+            monthOffset = 0,
+            referenceDay = dec5Epoch
+        )
         assertEquals(1, monthly.size)
-        assertEquals(expectedDaily * expectedMonthDays, monthly.first().amount, 0.01)
+        assertEquals(expectedDaily * 5.0, monthly.first().amount, 0.01)
 
-        // Yearly view for current year should reflect only days in current year from startDate
-        val yearEnd = AppDataRepository.toEpochDay(curYear, Calendar.DECEMBER, 31)
-        val expectedYearDays = (yearEnd - todayEpoch + 1).toInt()
-        val yearly = AppDataRepository.getPeriodExpenses(com.example.mlogger.data.AnalyticsTimeframe.YEARLY, yearOffset = 0)
+        val yearly = AppDataRepository.getPeriodExpenses(
+            com.example.mlogger.data.AnalyticsTimeframe.YEARLY,
+            yearOffset = 0,
+            referenceDay = dec5Epoch
+        )
         assertEquals(1, yearly.size)
-        assertEquals(expectedDaily * expectedYearDays, yearly.first().amount, 0.01)
+        assertEquals(expectedDaily * 5.0, yearly.first().amount, 0.01)
+    }
+
+    @Test
+    fun testAnalyticsChartsExcludeFutureOneTimeAndSubscriptionEntries() {
+        val dec2 = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 2)
+
+        // Past/current one-time spending (included)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Groceries",
+            amount = 500.0,
+            date = "Dec 2, 2026",
+            merchant = "Store",
+            note = "today groceries",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        // Future one-time spending (excluded on Dec 2)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.DESIRES,
+            subcategory = "Dining",
+            amount = 1200.0,
+            date = "Dec 15, 2026",
+            merchant = "Cafe",
+            note = "future dinner",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        // Upcoming subscription starting in the future (excluded on Dec 2)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.MISCELLANEOUS,
+            subcategory = "General",
+            amount = 3100.0,
+            date = "Dec 10, 2026",
+            merchant = "Club",
+            note = "upcoming subscription",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.MONTHLY
+        )
+        // Current-day investment + future-dated investment
+        AppDataRepository.addInvestment(
+            name = "Current Stock",
+            type = InvestmentType.STOCKS,
+            provider = "Zerodha",
+            amount = 2000.0,
+            rate = 0.0,
+            duration = 0,
+            startDate = "Dec 2, 2026",
+            maturityDate = "",
+            maturityValue = 2000.0
+        )
+        AppDataRepository.addInvestment(
+            name = "Future FD",
+            type = InvestmentType.FIXED_DEPOSIT,
+            provider = "SBI",
+            amount = 10000.0,
+            rate = 7.0,
+            duration = 12,
+            startDate = "Dec 20, 2026",
+            maturityDate = "Dec 20, 2027",
+            maturityValue = 10700.0
+        )
+
+        // On Dec 2: only Dec 2 spending (500) and Dec 2 investment (2000) appear
+        val monthlyExpDec2 = AppDataRepository.getPeriodExpenses(
+            com.example.mlogger.data.AnalyticsTimeframe.MONTHLY,
+            monthOffset = 0,
+            referenceDay = dec2
+        )
+        assertEquals(500.0, monthlyExpDec2.sumOf { it.amount }, 0.01)
+
+        val monthlyInvDec2 = AppDataRepository.getPeriodInvestments(
+            com.example.mlogger.data.AnalyticsTimeframe.MONTHLY,
+            monthOffset = 0,
+            referenceDay = dec2
+        )
+        assertEquals(1, monthlyInvDec2.size)
+        assertEquals(2000.0, monthlyInvDec2.sumOf { it.amount }, 0.01)
+
+        val weeklyDec2 = AppDataRepository.getWeeklySpending(referenceDay = dec2)
+        assertEquals(500.0, weeklyDec2.sumOf { it.essentials + it.desires + it.miscellaneous }, 0.01)
+        assertEquals(2000.0, weeklyDec2.sumOf { it.investments }, 0.01)
+
+        val yearlyDec2 = AppDataRepository.getYearlySpending(referenceDay = dec2)
+        assertEquals(500.0, yearlyDec2.sumOf { it.amount }, 0.01)
+        assertEquals(2000.0, yearlyDec2.sumOf { it.investments }, 0.01)
+
+        assertEquals(500.0, AppDataRepository.getSpentUpTo(dec2), 0.01)
+        val invByTypeDec2 = AppDataRepository.getInvestmentsByType(
+            AppDataRepository.getInvestmentsUpTo(dec2),
+            AppDataRepository.getInvestmentExpensesUpTo(dec2)
+        )
+        assertEquals(1, invByTypeDec2.size)
+        assertEquals(2000.0, invByTypeDec2.first().totalAmount, 0.01)
+
+        // Once Dec 20 arrives, future one-time (1200), Dec 10..20 (11/31 of 3100 = 1100), and Future FD (10000) appear
+        val dec20 = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 20)
+        val expectedSpentDec20 = 500.0 + 1200.0 + (3100.0 * 11.0 / 31.0)
+        assertEquals(expectedSpentDec20, AppDataRepository.getSpentUpTo(dec20), 0.01)
+        assertEquals(
+            expectedSpentDec20,
+            AppDataRepository.getPeriodExpenses(
+                com.example.mlogger.data.AnalyticsTimeframe.MONTHLY,
+                monthOffset = 0,
+                referenceDay = dec20
+            ).sumOf { it.amount },
+            0.01
+        )
+        assertEquals(
+            12000.0,
+            AppDataRepository.getPeriodInvestments(
+                com.example.mlogger.data.AnalyticsTimeframe.MONTHLY,
+                monthOffset = 0,
+                referenceDay = dec20
+            ).sumOf { it.amount },
+            0.01
+        )
     }
 
     @Test
@@ -346,5 +490,444 @@ class ExpenseAmortizationTest {
         assertEquals(365, converted.coverageDays)
         assertEquals("Nov 30, 2027", converted.validUntil)
         assertNotNull(AppDataRepository.getExpenseValidityInfo(converted))
+    }
+
+    @Test
+    fun testSlashAndDashDatesParseAccuratelyAndAmortizeRemainingPurse() {
+        val decPlan = Plan(
+            id = "plan_dec_purse",
+            name = "December Plan",
+            initialPurse = 5000.0,
+            remainingPurse = 5000.0,
+            essentialsBudget = 2500.0,
+            desiresBudget = 1500.0,
+            investmentsAllocation = 500.0,
+            miscellaneousBudget = 500.0,
+            isActive = true,
+            planType = PlanType.MONTHLY,
+            targetMonth = "December",
+            targetYear = 2026,
+            currencyCode = "INR"
+        )
+        AppDataRepository.plans.add(decPlan)
+
+        // Indian dd/MM/yyyy and dd-MM-yyyy formats must parse as Dec 1 & Dec 2, not Jan 12 or null
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Utilities",
+            amount = 12000.0,
+            date = "01/12/2026",
+            merchant = "",
+            note = "Annual Fiber Plan",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.YEARLY
+        )
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.DESIRES,
+            subcategory = "Entertainment",
+            amount = 620.0,
+            date = "02-12-2026",
+            merchant = "",
+            note = "Monthly OTT",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.MONTHLY
+        )
+
+        // Dec 2026 shares: (12000 * 31 / 365 = 1019.18) + (620 * 30 / 31 = 600.00) = 1619.18
+        // Remaining purse must stay positive (~3380.82), never full 12620 (-7620)
+        val remainingPurse = AppDataRepository.getPlanRemainingPurse(decPlan.id)
+        assertTrue("Expected positive remaining purse, got $remainingPurse", remainingPurse > 3300.0)
+        assertEquals(5000.0 - (12000.0 * 31.0 / 365.0) - (620.0 * 30.0 / 31.0), remainingPurse, 0.01)
+
+        val dec2 = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 2)
+        val dec3 = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 3)
+        val expectedDaily = (12000.0 / 365.0) + (620.0 / 31.0)
+        assertEquals(expectedDaily, AppDataRepository.getPlanTodaySpending(decPlan.id, dec2), 0.01)
+        assertEquals(expectedDaily, AppDataRepository.getPlanTodaySpending(decPlan.id, dec3), 0.01)
+        assertTrue(AppDataRepository.getPlanDailyBalance(decPlan.id, dec2) > 0.0)
+        assertTrue(AppDataRepository.getPlanDailyBalance(decPlan.id, dec3) > 0.0)
+    }
+
+    @Test
+    fun testDailyBalanceAndRemainingPurseStayConsistentAcrossDatesAndRefresh() {
+        val decPlan = Plan(
+            id = "plan_multi_day",
+            name = "December Plan",
+            initialPurse = 6200.0, // ₹200/day
+            remainingPurse = 6200.0,
+            essentialsBudget = 3100.0,
+            desiresBudget = 1860.0,
+            investmentsAllocation = 620.0,
+            miscellaneousBudget = 620.0,
+            isActive = true,
+            planType = PlanType.MONTHLY,
+            targetMonth = "December",
+            targetYear = 2026,
+            currencyCode = "INR"
+        )
+        AppDataRepository.plans.add(decPlan)
+
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Rent",
+            amount = 3100.0, // ₹100/day
+            date = "Dec 1, 2026",
+            merchant = "",
+            note = "Monthly plan",
+            paymentMethod = "Bank Transfer",
+            billingCycle = BillingCycle.MONTHLY
+        )
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.DESIRES,
+            subcategory = "Entertainment",
+            amount = 7300.0, // ₹20/day across 365 days -> ₹620 in Dec
+            date = "Dec 1, 2026",
+            merchant = "",
+            note = "Annual Gym",
+            paymentMethod = "Credit card",
+            billingCycle = BillingCycle.YEARLY
+        )
+
+        val expectedPurse = 6200.0 - 3100.0 - (7300.0 * 31.0 / 365.0)
+        assertEquals(expectedPurse, AppDataRepository.getPlanRemainingPurse(decPlan.id), 0.01)
+
+        // Verify across Dec 1, Dec 2, Dec 15, Dec 31
+        for (dayOfMonth in listOf(1, 2, 15, 31)) {
+            val epoch = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, dayOfMonth)
+            assertEquals(120.0, AppDataRepository.getPlanTodaySpending(decPlan.id, epoch), 0.01)
+            assertEquals(80.0, AppDataRepository.getPlanDailyBalance(decPlan.id, epoch), 0.01)
+            assertEquals(expectedPurse, AppDataRepository.getPlanRemainingPurse(decPlan.id), 0.01)
+        }
+
+        val initialTick = AppDataRepository.dateRefreshTick
+        AppDataRepository.refreshForCurrentDate()
+        assertEquals(initialTick + 1, AppDataRepository.dateRefreshTick)
+    }
+
+    @Test
+    fun testInvestmentsExcludedFromDailyAndRemainingPurseButTrackedForDisplayAndAnalytics() {
+        val decPlan = Plan(
+            id = "plan_dec_real",
+            name = "December Plan",
+            initialPurse = 30000.0,
+            remainingPurse = 30000.0,
+            essentialsBudget = 15000.0,
+            desiresBudget = 7500.0,
+            miscellaneousBudget = 3000.0,
+            investmentsAllocation = 4500.0,
+            isActive = true,
+            planType = PlanType.MONTHLY,
+            targetMonth = "December",
+            targetYear = 2026,
+            currencyCode = "INR"
+        )
+        AppDataRepository.plans.add(decPlan)
+
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Others",
+            amount = 10000.0,
+            date = "Dec 1, 2026",
+            merchant = "",
+            note = "jio internet",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.YEARLY
+        )
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Others",
+            amount = 144.0,
+            date = "Dec 1, 2026",
+            merchant = "",
+            note = "office",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        AppDataRepository.addInvestment(
+            name = "f",
+            type = InvestmentType.STOCKS,
+            provider = "ff",
+            amount = 50095.0,
+            rate = 1.0,
+            duration = 0,
+            startDate = "Dec 2, 2026",
+            maturityDate = "",
+            maturityValue = 50095.0
+        )
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.INVESTMENTS,
+            subcategory = "Funds",
+            amount = 1000.0,
+            date = "Dec 2, 2026",
+            merchant = "",
+            note = "SIP",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+
+        val expectedDecSpending = (10000.0 * 31.0 / 365.0) + 144.0 // ~993.32
+        val expectedRemainingPurse = 30000.0 - expectedDecSpending   // ~29006.68
+
+        assertEquals(expectedDecSpending, AppDataRepository.getPlanTotalSpending(decPlan.id), 0.01)
+        assertEquals(expectedRemainingPurse, AppDataRepository.getPlanRemainingPurse(decPlan.id), 0.01)
+        assertTrue(AppDataRepository.getPlanRemainingPurse(decPlan.id) > 29000.0)
+
+        val dec2 = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 2)
+        val expectedDailyBalance = (30000.0 / 31.0) - (10000.0 / 365.0) // ~940.34
+        assertEquals(expectedDailyBalance, AppDataRepository.getPlanDailyBalance(decPlan.id, dec2), 0.01)
+
+        // Investments are still tracked for visual display, Portfolio, and Analytics combined totals
+        assertEquals(51095.0, AppDataRepository.getPlanInvestmentsAllocated(decPlan.id), 0.01)
+        assertEquals(51095.0, AppDataRepository.totalInvested, 0.01)
+        assertEquals(10144.0, AppDataRepository.lifetimeTotalSpending, 0.01)
+        assertEquals(61239.0, AppDataRepository.lifetimeTotalSpending + AppDataRepository.totalInvested, 0.01)
+    }
+
+    @Test
+    fun testPlanCategoryBreakdownMatchesAmortizedAndInvestmentTotals() {
+        val decPlan = Plan(
+            id = "plan_dec_breakdown",
+            name = "December Breakdown Plan",
+            initialPurse = 30000.0,
+            remainingPurse = 30000.0,
+            essentialsBudget = 15000.0,
+            desiresBudget = 7500.0,
+            miscellaneousBudget = 3000.0,
+            investmentsAllocation = 4500.0,
+            isActive = true,
+            planType = PlanType.MONTHLY,
+            targetMonth = "December",
+            targetYear = 2026,
+            currencyCode = "INR"
+        )
+        AppDataRepository.plans.add(decPlan)
+
+        // Essentials: Yearly subscription + One-time across subcategories
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Utilities",
+            amount = 10000.0,
+            date = "Dec 1, 2026",
+            merchant = "Jio",
+            note = "jio internet",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.YEARLY
+        )
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Rent",
+            amount = 8000.0,
+            date = "Dec 1, 2026",
+            merchant = "Landlord",
+            note = "rent",
+            paymentMethod = "Bank Transfer",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        // Out-of-period essential (should not appear in December breakdown)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Groceries",
+            amount = 2000.0,
+            date = "Nov 15, 2026",
+            merchant = "Store",
+            note = "november groceries",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+
+        // Investments: Dec Portfolio stock + Dec expense SIP + Nov Portfolio mutual fund (excluded)
+        AppDataRepository.addInvestment(
+            name = "Nifty 50",
+            type = InvestmentType.STOCKS,
+            provider = "Zerodha",
+            amount = 5000.0,
+            rate = 12.0,
+            duration = 0,
+            startDate = "Dec 2, 2026",
+            maturityDate = "",
+            maturityValue = 5000.0
+        )
+        AppDataRepository.addInvestment(
+            name = "Nov Fund",
+            type = InvestmentType.FUNDS,
+            provider = "Groww",
+            amount = 3000.0,
+            rate = 10.0,
+            duration = 12,
+            startDate = "Nov 10, 2026",
+            maturityDate = "Nov 10, 2027",
+            maturityValue = 3300.0
+        )
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.INVESTMENTS,
+            subcategory = "Funds",
+            amount = 1000.0,
+            date = "Dec 2, 2026",
+            merchant = "",
+            note = "SIP",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+
+        val essentialsBreakdown = AppDataRepository.getPlanCategoryBreakdown(decPlan.id, ExpenseCategory.ESSENTIALS)
+        assertEquals(2, essentialsBreakdown.size)
+        assertEquals("Rent", essentialsBreakdown[0].first)
+        assertEquals(8000.0, essentialsBreakdown[0].second, 0.01)
+        assertEquals("Utilities", essentialsBreakdown[1].first)
+        assertEquals(10000.0 * 31.0 / 365.0, essentialsBreakdown[1].second, 0.01)
+        assertEquals(
+            AppDataRepository.getPlanEssentialsSpent(decPlan.id),
+            essentialsBreakdown.sumOf { it.second },
+            0.01
+        )
+
+        val investmentsBreakdown = AppDataRepository.getPlanCategoryBreakdown(decPlan.id, ExpenseCategory.INVESTMENTS)
+        assertEquals(2, investmentsBreakdown.size)
+        assertEquals(InvestmentType.STOCKS.displayName, investmentsBreakdown[0].first)
+        assertEquals(5000.0, investmentsBreakdown[0].second, 0.01)
+        assertEquals("Funds", investmentsBreakdown[1].first)
+        assertEquals(1000.0, investmentsBreakdown[1].second, 0.01)
+        assertEquals(
+            AppDataRepository.getPlanInvestmentsAllocated(decPlan.id),
+            investmentsBreakdown.sumOf { it.second },
+            0.01
+        )
+
+        val desiresBreakdown = AppDataRepository.getPlanCategoryBreakdown(decPlan.id, ExpenseCategory.DESIRES)
+        assertTrue(desiresBreakdown.isEmpty())
+    }
+
+    @Test
+    fun testCustomBudgetDistributionAndZeroAllocationPreservedOnEdit() {
+        // 1. New plan (null) uses default 50 / 25 / 10 / 15 distribution
+        val defaults = AppDataRepository.getPlanBudgetDistribution(null)
+        assertEquals(50.0, defaults.essentialsPercent, 0.01)
+        assertEquals(25.0, defaults.desiresPercent, 0.01)
+        assertEquals(10.0, defaults.miscellaneousPercent, 0.01)
+        assertEquals(15.0, defaults.investmentsPercent, 0.01)
+
+        // 2. Customized distribution with 0% on Essentials and Investments is preserved (not reset to defaults)
+        AppDataRepository.addPlan(
+            name = "Custom Plan",
+            initialPurse = 1234.56,
+            planType = PlanType.MONTHLY,
+            targetMonth = "December",
+            targetYear = 2026,
+            essentialsBudget = 0.0,
+            desiresBudget = 1234.56 * 0.70,
+            investmentsAllocation = 0.0,
+            miscellaneousBudget = 1234.56 * 0.30,
+            currencyCode = "INR"
+        )
+        val savedPlan = AppDataRepository.activePlan!!
+        val customDist = AppDataRepository.getPlanBudgetDistribution(savedPlan)
+        assertEquals(0.0, customDist.essentialsPercent, 0.01)
+        assertEquals(70.0, customDist.desiresPercent, 0.01)
+        assertEquals(30.0, customDist.miscellaneousPercent, 0.01)
+        assertEquals(0.0, customDist.investmentsPercent, 0.01)
+
+        // 3. Updating all categories to 0% preserves 0% across every category
+        AppDataRepository.updatePlan(
+            id = savedPlan.id,
+            name = savedPlan.name,
+            initialPurse = 20000.0,
+            planType = PlanType.MONTHLY,
+            targetMonth = "December",
+            targetYear = 2026,
+            essentialsBudget = 0.0,
+            desiresBudget = 0.0,
+            investmentsAllocation = 0.0,
+            miscellaneousBudget = 0.0,
+            currencyCode = "INR"
+        )
+        val allZeroDist = AppDataRepository.getPlanBudgetDistribution(AppDataRepository.activePlan!!)
+        assertEquals(0.0, allZeroDist.essentialsPercent, 0.01)
+        assertEquals(0.0, allZeroDist.desiresPercent, 0.01)
+        assertEquals(0.0, allZeroDist.miscellaneousPercent, 0.01)
+        assertEquals(0.0, allZeroDist.investmentsPercent, 0.01)
+    }
+
+    @Test
+    fun testCurrentMonthExpensesExcludesPreviousAndFutureMonths() {
+        val dec2 = AppDataRepository.toEpochDay(2026, Calendar.DECEMBER, 2)
+
+        // Current month one-time (included)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Groceries",
+            amount = 450.0,
+            date = "Dec 2, 2026",
+            merchant = "Dec Market",
+            note = "current month",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        // Subscription started in Nov that overlaps Dec (included)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.DESIRES,
+            subcategory = "Entertainment",
+            amount = 300.0,
+            date = "Nov 15, 2026",
+            merchant = "Streaming",
+            note = "active into dec",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.MONTHLY
+        )
+        // Previous month one-time (excluded)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Rent",
+            amount = 9000.0,
+            date = "Nov 30, 2026",
+            merchant = "Prev Month",
+            note = "november expense",
+            paymentMethod = "Bank Transfer",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        // Previous year same month one-time (excluded)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.MISCELLANEOUS,
+            subcategory = "General",
+            amount = 700.0,
+            date = "Dec 2, 2025",
+            merchant = "Last Year",
+            note = "dec 2025",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        // Future month one-time (excluded)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.INVESTMENTS,
+            subcategory = "Funds",
+            amount = 2500.0,
+            date = "Jan 5, 2027",
+            merchant = "Future Jan",
+            note = "jan 2027",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.ONE_TIME
+        )
+        // Future month subscription (excluded)
+        AppDataRepository.addExpense(
+            category = ExpenseCategory.ESSENTIALS,
+            subcategory = "Utilities",
+            amount = 1000.0,
+            date = "Jan 1, 2027",
+            merchant = "Future Fiber",
+            note = "future sub",
+            paymentMethod = "UPI / QR",
+            billingCycle = BillingCycle.MONTHLY
+        )
+
+        val currentMonthList = AppDataRepository.getCurrentMonthExpenses(referenceDay = dec2)
+        assertEquals(2, currentMonthList.size)
+        assertTrue(currentMonthList.any { it.merchant == "Dec Market" })
+        assertTrue(currentMonthList.any { it.merchant == "Streaming" })
+        assertFalse(currentMonthList.any { it.merchant == "Prev Month" })
+        assertFalse(currentMonthList.any { it.merchant == "Last Year" })
+        assertFalse(currentMonthList.any { it.merchant == "Future Jan" })
+        assertFalse(currentMonthList.any { it.merchant == "Future Fiber" })
+
+        // All Transactions retains complete history (all 6 entries)
+        assertEquals(6, AppDataRepository.expenses.size)
     }
 }

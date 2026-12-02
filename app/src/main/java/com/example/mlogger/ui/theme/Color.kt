@@ -3,7 +3,7 @@ package com.example.mlogger.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Backgrounds
-val DarkBackground = Color(0xFF15151B)
+val DarkBackground = Color(0xFF0b0b0e)
 val DeepBlack = Color(0xFFFFFFFF)
 val CardBackground = Color(0xFF1A1A24)
 val CardBorder = Color.Transparent
@@ -24,6 +24,7 @@ val AccentOrange = Color(0xFFFF6B35)
 val AccentOrangeSurface = Color(0xFF321F1F)
 val AccentPink = Color(0xFFFF4D8D)
 val AccentPinkSurface = Color(0xFF321C2A)
+val DeleteRed = Color(0xFFFF4D4F)
 val AccentGreen = Color(0xFF00C896)
 val AccentGreenSurface = Color(0xFF122B2B)
 val AccentPurple = Color(0xFFA855F7)

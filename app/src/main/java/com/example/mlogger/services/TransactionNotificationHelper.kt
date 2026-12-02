@@ -14,12 +14,28 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.mlogger.MainActivity
 import com.example.mlogger.data.AppDataRepository
+import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.ExtractedTransaction
-import java.util.Locale
 
 object TransactionNotificationHelper {
 
     private const val CHANNEL_ID = "mlogger_transactions"
+
+    fun notificationIdFor(transactionId: String): Int {
+        return (transactionId.hashCode() and 0x7FFFFFFF).let { if (it == 0) 1001 else it }
+    }
+
+    fun cancelNotification(context: Context, transactionId: String) {
+        cancelNotificationById(context, notificationIdFor(transactionId))
+    }
+
+    fun cancelNotificationById(context: Context, notificationId: Int) {
+        try {
+            val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            notificationManager?.cancel(notificationId)
+        } catch (_: Throwable) {
+        }
+    }
 
     fun notifyTransactionDetected(
         context: Context,
@@ -59,7 +75,8 @@ object TransactionNotificationHelper {
             notificationManager.createNotificationChannel(channel)
         }
 
-        val notificationId = (transaction.id.hashCode() and 0x7FFFFFFF).let { if (it == 0) 1001 else it }
+        val notificationId = notificationIdFor(transaction.id)
+        val immutableFlag = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             action = "com.example.mlogger.ACTION_VIEW_EXTRACTED_TRANSACTIONS"
@@ -71,7 +88,31 @@ object TransactionNotificationHelper {
             context,
             notificationId,
             tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+            immutableFlag
+        )
+
+        val addIntent = Intent(context, TransactionNotificationActionReceiver::class.java).apply {
+            action = TransactionNotificationActionReceiver.ACTION_ADD_TRANSACTION
+            putExtra(TransactionNotificationActionReceiver.EXTRA_TRANSACTION_ID, transaction.id)
+            putExtra(TransactionNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val addPendingIntent = PendingIntent.getBroadcast(
+            context,
+            (transaction.id + ":add").hashCode(),
+            addIntent,
+            immutableFlag
+        )
+
+        val deleteIntent = Intent(context, TransactionNotificationActionReceiver::class.java).apply {
+            action = TransactionNotificationActionReceiver.ACTION_DELETE_TRANSACTION
+            putExtra(TransactionNotificationActionReceiver.EXTRA_TRANSACTION_ID, transaction.id)
+            putExtra(TransactionNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val deletePendingIntent = PendingIntent.getBroadcast(
+            context,
+            (transaction.id + ":delete").hashCode(),
+            deleteIntent,
+            immutableFlag
         )
 
         val currency = AppDataRepository.currencySymbol
@@ -79,7 +120,11 @@ object TransactionNotificationHelper {
         val dateTimeDisplay = listOf(transaction.date.trim(), transaction.timestamp.trim())
             .filter { it.isNotEmpty() }
             .joinToString(", ")
-        val amountDisplay = "$currency${String.format(Locale.US, "%.2f", transaction.amount)}"
+        val amountDisplay = CurrencyFormatter.formatAmount(
+            amount = transaction.amount,
+            currencySymbol = currency,
+            currencyCode = AppDataRepository.currencyCode
+        )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(com.example.mlogger.R.drawable.ic_stat_mlogger)
@@ -98,6 +143,8 @@ object TransactionNotificationHelper {
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+            .addAction(0, "Add", addPendingIntent)
+            .addAction(0, "Delete", deletePendingIntent)
             .build()
 
         try {

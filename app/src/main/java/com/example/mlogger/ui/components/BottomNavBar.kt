@@ -255,7 +255,7 @@ fun BottomNavBar(
                             scaleX = 1f + (0.10f * stretchFactor)
                         }
                         .clip(RoundedCornerShape(percent = 50))
-                        .background(Color(0xFF333346))
+                        .background(Color(0xFF0b0b0e))
                 )
 
                 // Tab items laid out over the sliding pill
