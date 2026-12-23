@@ -72,6 +72,105 @@ object AppDataRepository {
     // User Investments (starts empty, completely dynamic)
     val investments = mutableStateListOf<InvestmentItem>()
 
+    // Default preset subcategories per category (excluding generic "Others" catch-all)
+    val defaultSubcategories: Map<ExpenseCategory, List<String>> = mapOf(
+        ExpenseCategory.ESSENTIALS to listOf("Groceries", "Rent", "Utilities", "Transportation", "Healthcare"),
+        ExpenseCategory.DESIRES to listOf("Dining Out", "Entertainment", "Hobbies", "Shopping", "Travel"),
+        ExpenseCategory.MISCELLANEOUS to listOf("Gifts & Donations", "Personal Care", "Maintenance", "Fees & Charges", "General"),
+        ExpenseCategory.INVESTMENTS to listOf("Stocks", "Bonds", "Crypto", "Funds", "Gold", "Savings Account")
+    )
+
+    // User-created custom subcategories per category (persisted locally)
+    val customSubcategories = androidx.compose.runtime.mutableStateMapOf<ExpenseCategory, List<String>>()
+
+    fun getSubcategoriesForCategory(category: ExpenseCategory): List<String> {
+        val defaults = defaultSubcategories[category].orEmpty()
+        val savedCustom = customSubcategories[category].orEmpty()
+        val fromExpenses = expenses
+            .asSequence()
+            .filter { it.category == category }
+            .map { it.subcategory.trim() }
+            .filter {
+                it.isNotEmpty() &&
+                    !it.equals("Others", ignoreCase = true) &&
+                    !it.equals("Other", ignoreCase = true)
+            }
+
+        val result = mutableListOf<String>()
+        val seenLower = mutableSetOf<String>()
+        fun addUnique(candidate: String) {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return
+            val key = trimmed.lowercase(Locale.US)
+            if (seenLower.add(key)) {
+                result.add(trimmed)
+            }
+        }
+        defaults.forEach(::addUnique)
+        savedCustom.forEach(::addUnique)
+        fromExpenses.forEach(::addUnique)
+        return result
+    }
+
+    fun addCustomSubcategory(category: ExpenseCategory, name: String): String {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return ""
+        val defaults = defaultSubcategories[category].orEmpty()
+        if (defaults.any { it.equals(trimmed, ignoreCase = true) }) {
+            return defaults.first { it.equals(trimmed, ignoreCase = true) }
+        }
+        val existingCustom = customSubcategories[category].orEmpty()
+        val existingMatch = existingCustom.firstOrNull { it.equals(trimmed, ignoreCase = true) }
+        if (existingMatch != null) {
+            return existingMatch
+        }
+        customSubcategories[category] = existingCustom + trimmed
+        persistCustomSubcategories()
+        return trimmed
+    }
+
+    private fun serializeCustomSubcategories(): String {
+        val root = JSONObject()
+        for ((cat, list) in customSubcategories) {
+            if (list.isNotEmpty()) {
+                val arr = JSONArray()
+                list.forEach { arr.put(it) }
+                root.put(cat.name, arr)
+            }
+        }
+        return root.toString()
+    }
+
+    private fun loadCustomSubcategoriesFromJson(jsonStr: String?) {
+        customSubcategories.clear()
+        if (jsonStr.isNullOrBlank()) return
+        try {
+            val root = JSONObject(jsonStr)
+            for (cat in ExpenseCategory.entries) {
+                if (root.has(cat.name)) {
+                    val arr = root.getJSONArray(cat.name)
+                    val list = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i, "").trim()
+                        if (item.isNotEmpty() && list.none { it.equals(item, ignoreCase = true) }) {
+                            list.add(item)
+                        }
+                    }
+                    if (list.isNotEmpty()) {
+                        customSubcategories[cat] = list
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun persistCustomSubcategories() {
+        dbHelper?.setSetting(
+            MLoggerDatabaseHelper.SETTING_CUSTOM_SUBCATEGORIES,
+            serializeCustomSubcategories()
+        )
+    }
+
     // Pending Extracted Transactions (from SMS, PDF statements, and receipts awaiting user review)
     val pendingExtractedTransactions = mutableStateListOf<ExtractedTransaction>()
 
@@ -953,6 +1052,25 @@ object AppDataRepository {
         }
     }
 
+    /**
+     * Rolling 7-day transaction window: includes transactions from [referenceDay - 6 .. referenceDay]
+     * (today and the previous 6 days), updating automatically each calendar day.
+     */
+    fun getRollingWeekExpenses(referenceDay: Long = currentEpochDay()): List<ExpenseItem> {
+        val windowStart = referenceDay - 6L
+        val windowEnd = referenceDay
+
+        return expenses.filter { exp ->
+            val cov = getExpenseCoverageEpochDays(exp)
+            if (cov != null) {
+                maxOf(cov.first, windowStart) <= minOf(cov.second, windowEnd)
+            } else {
+                val lower = exp.date.trim().lowercase(Locale.US)
+                lower == "today" || lower == "yesterday"
+            }
+        }
+    }
+
     val currentPeriodEssentialsSpent: Double
         get() = expenses
             .filter { it.category == ExpenseCategory.ESSENTIALS }
@@ -1103,12 +1221,45 @@ object AppDataRepository {
         return plan.initialPurse - getPlanTotalSpending(planId)
     }
 
-    // Daily budget calculation: total budget divided by exact days in period
-    fun getPlanDailyBudget(planId: String): Double {
+    // Computes non-investment spending strictly before referenceDay within [pStart, pEnd]
+    private fun getPlanSpendingBeforeDay(plan: Plan, pStart: Long, referenceDay: Long): Double {
+        if (referenceDay <= pStart) return 0.0
+        val beforeEnd = referenceDay - 1L
+        return expenses
+            .filter { it.category != ExpenseCategory.INVESTMENTS }
+            .sumOf { exp ->
+                if (getExpenseCoverageEpochDays(exp) != null) {
+                    getExpenseShareForRange(exp, pStart, beforeEnd)
+                } else if (!exp.date.trim().equals("today", ignoreCase = true) && isExpenseInPlanPeriod(exp, plan)) {
+                    exp.amount
+                } else {
+                    0.0
+                }
+            }
+    }
+
+    // Dynamic daily budget calculation:
+    // Deducts prior days' spending from the plan purse and redistributes the remaining budget
+    // across the remaining days in the plan period (including referenceDay).
+    fun getPlanDailyBudget(planId: String, referenceDay: Long = currentEpochDay()): Double {
         val plan = plans.firstOrNull { it.id == planId } ?: return 0.0
         if (plan.initialPurse <= 0.0) return 0.0
-        val days = getTotalDaysInPlanPeriod(plan)
-        return plan.initialPurse / days
+        val (pStart, pEnd) = getPlanDateRangeEpochDays(plan)
+        return when {
+            referenceDay < pStart -> {
+                val totalDays = (pEnd - pStart + 1L).toInt().coerceAtLeast(1)
+                plan.initialPurse / totalDays.toDouble()
+            }
+            referenceDay > pEnd -> {
+                plan.initialPurse - getPlanTotalSpending(planId)
+            }
+            else -> {
+                val remainingDays = (pEnd - referenceDay + 1L).toInt().coerceAtLeast(1)
+                val spentBeforeToday = getPlanSpendingBeforeDay(plan, pStart, referenceDay)
+                val remainingAtStartOfDay = plan.initialPurse - spentBeforeToday
+                remainingAtStartOfDay / remainingDays.toDouble()
+            }
+        }
     }
 
     // Total spent today from transactions in active plan period (amortized daily share for recurring items)
@@ -1147,21 +1298,26 @@ object AppDataRepository {
         return getSpendingForDay(referenceDay, plan)
     }
 
-    // Daily budget balance: allocated daily budget minus today's spending.
-    // If spending exceeds allocated daily budget, returns negative value.
+    // Daily budget balance: dynamic daily budget minus today's spending.
+    // If spending exceeds today's available daily budget, returns negative value.
     fun getPlanDailyBalance(planId: String, referenceDay: Long = currentEpochDay()): Double {
         val plan = plans.firstOrNull { it.id == planId } ?: return 0.0
         if (plan.initialPurse <= 0.0) return 0.0
-        val dailyAllocated = getPlanDailyBudget(planId)
+        val dailyAllocated = getPlanDailyBudget(planId, referenceDay)
         return dailyAllocated - getPlanTodaySpending(planId, referenceDay)
     }
 
     // Remaining daily allowance based on remaining purse and remaining days
-    fun getPlanRemainingDailyAllowance(planId: String): Double {
+    fun getPlanRemainingDailyAllowance(planId: String, referenceDay: Long = currentEpochDay()): Double {
         val plan = plans.firstOrNull { it.id == planId } ?: return 0.0
+        val (pStart, pEnd) = getPlanDateRangeEpochDays(plan)
+        val remDays = when {
+            referenceDay < pStart -> (pEnd - pStart + 1L).toInt().coerceAtLeast(1)
+            referenceDay > pEnd -> 1
+            else -> (pEnd - referenceDay + 1L).toInt().coerceAtLeast(1)
+        }
         val remaining = getPlanRemainingPurse(planId)
-        val remDays = getRemainingDaysInPlanPeriod(plan)
-        return remaining / remDays.coerceAtLeast(1)
+        return remaining / remDays.toDouble()
     }
 
     // ACTIVE PLAN REACTIVE PROPERTIES
@@ -1243,6 +1399,8 @@ object AppDataRepository {
         expenses.clear()
         expenses.addAll(db.loadAllExpenses())
 
+        loadCustomSubcategoriesFromJson(db.getSetting(MLoggerDatabaseHelper.SETTING_CUSTOM_SUBCATEGORIES))
+
         investments.clear()
         investments.addAll(db.loadAllInvestments())
 
@@ -1279,6 +1437,7 @@ object AppDataRepository {
             db.removeSetting(MLoggerDatabaseHelper.SETTING_MONTHLY_BUDGET)
         }
         db.setSetting(MLoggerDatabaseHelper.SETTING_CURRENCY_CODE, selectedCurrency.code)
+        db.setSetting(MLoggerDatabaseHelper.SETTING_CUSTOM_SUBCATEGORIES, serializeCustomSubcategories())
         db.setSetting(MLoggerDatabaseHelper.SETTING_INITIALIZED, "1")
         db.setSetting(MLoggerDatabaseHelper.SETTING_MIGRATED_PREFS, "1")
 
@@ -1419,6 +1578,7 @@ object AppDataRepository {
             pendingArray.put(obj)
         }
         root.put("pendingExtractedTransactions", pendingArray)
+        root.put("customSubcategories", JSONObject(serializeCustomSubcategories()))
 
         return root.toString(2)
     }
@@ -1606,6 +1766,11 @@ object AppDataRepository {
                     pendingTransactionsCache.addAll(restoredPending)
                 }
                 syncPendingStateList()
+            }
+
+            // Restore custom subcategories if present
+            if (root.has("customSubcategories")) {
+                loadCustomSubcategoriesFromJson(root.getJSONObject("customSubcategories").toString())
             }
 
             // Save all to local preferences
@@ -2234,6 +2399,162 @@ object AppDataRepository {
                 investments = quarterInv[q] ?: 0.0
             )
         }
+    }
+
+    private fun accumulateSubcategory(
+        buckets: MutableMap<String, MutableMap<Pair<String, ExpenseCategory>, Double>>,
+        bucketKey: String,
+        subcategoryName: String,
+        category: ExpenseCategory,
+        amount: Double
+    ) {
+        if (amount <= 0.0) return
+        val cleanName = subcategoryName.trim().ifEmpty {
+            if (category == ExpenseCategory.INVESTMENTS) "Investment" else "General"
+        }
+        val bucket = buckets.getOrPut(bucketKey) { mutableMapOf() }
+        val key = cleanName to category
+        bucket[key] = (bucket[key] ?: 0.0) + amount
+    }
+
+    private fun finalizeSubcategoryBuckets(
+        keys: List<String>,
+        buckets: Map<String, Map<Pair<String, ExpenseCategory>, Double>>
+    ): Map<String, List<SubcategoryTooltipEntry>> {
+        return keys.associateWith { k ->
+            buckets[k].orEmpty()
+                .entries
+                .filter { it.value > 0.0 }
+                .sortedByDescending { it.value }
+                .map { (key, amount) ->
+                    SubcategoryTooltipEntry(
+                        name = key.first,
+                        amount = amount,
+                        category = key.second
+                    )
+                }
+        }
+    }
+
+    // Analytics: Weekly (Mon-Sun) subcategory breakdown matching getWeeklySpending()
+    fun getWeeklySubcategoryBreakdown(
+        referenceDay: Long = currentEpochDay()
+    ): Map<String, List<SubcategoryTooltipEntry>> {
+        val dayLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        val buckets = mutableMapOf<String, MutableMap<Pair<String, ExpenseCategory>, Double>>()
+
+        for (exp in expenses) {
+            val cov = getExpenseCoverageEpochDays(exp)
+            if (cov != null) {
+                if (cov.first > referenceDay) continue
+                val totalDays = (cov.second - cov.first + 1).coerceAtLeast(1L)
+                val cappedEnd = minOf(cov.second, referenceDay)
+                val coveredDays = (cappedEnd - cov.first + 1).coerceAtLeast(1L)
+                if (totalDays == 1L) {
+                    val dayKey = epochDayToWeekdayLabel(cov.first)
+                    accumulateSubcategory(buckets, dayKey, exp.subcategory, exp.category, exp.amount)
+                } else {
+                    val dailyRate = exp.amount / totalDays.toDouble()
+                    val fullWeeks = coveredDays / 7L
+                    val remainder = (coveredDays % 7L).toInt()
+                    if (fullWeeks > 0L) {
+                        val weekContribution = dailyRate * fullWeeks.toDouble()
+                        for (label in dayLabels) {
+                            accumulateSubcategory(buckets, label, exp.subcategory, exp.category, weekContribution)
+                        }
+                    }
+                    for (offset in 0 until remainder) {
+                        val dayKey = epochDayToWeekdayLabel(cov.first + offset)
+                        accumulateSubcategory(buckets, dayKey, exp.subcategory, exp.category, dailyRate)
+                    }
+                }
+            } else {
+                val matchedDay = dayLabels.firstOrNull { exp.date.contains(it, ignoreCase = true) } ?: "Mon"
+                accumulateSubcategory(buckets, matchedDay, exp.subcategory, exp.category, exp.amount)
+            }
+        }
+
+        for (inv in investments) {
+            val date = parseExpenseDate(inv.startDate) ?: continue
+            val invDay = toEpochDay(date)
+            if (invDay > referenceDay) continue
+            val dayKey = epochDayToWeekdayLabel(invDay)
+            accumulateSubcategory(buckets, dayKey, inv.type.displayName, ExpenseCategory.INVESTMENTS, inv.amount)
+        }
+
+        return finalizeSubcategoryBuckets(dayLabels, buckets)
+    }
+
+    // Analytics: Yearly quarterly (Q1-Q4) subcategory breakdown matching getYearlySpending()
+    fun getYearlySubcategoryBreakdown(
+        referenceDay: Long = currentEpochDay()
+    ): Map<String, List<SubcategoryTooltipEntry>> {
+        val quarters = listOf("Jan-Mar", "Apr-Jun", "Jul-Sep", "Oct-Dec")
+        val buckets = mutableMapOf<String, MutableMap<Pair<String, ExpenseCategory>, Double>>()
+        val utcCal = Calendar.getInstance(utcTimeZone)
+
+        for (exp in expenses) {
+            val cov = getExpenseCoverageEpochDays(exp)
+            if (cov != null) {
+                if (cov.first > referenceDay) continue
+                val cappedEnd = minOf(cov.second, referenceDay)
+                if (cov.first == cov.second) {
+                    utcCal.timeInMillis = cov.first * MILLIS_PER_DAY
+                    val qKey = when (utcCal.get(Calendar.MONTH)) {
+                        in 0..2 -> "Jan-Mar"
+                        in 3..5 -> "Apr-Jun"
+                        in 6..8 -> "Jul-Sep"
+                        else -> "Oct-Dec"
+                    }
+                    accumulateSubcategory(buckets, qKey, exp.subcategory, exp.category, exp.amount)
+                } else {
+                    utcCal.timeInMillis = cov.first * MILLIS_PER_DAY
+                    val startYear = utcCal.get(Calendar.YEAR)
+                    utcCal.timeInMillis = cappedEnd * MILLIS_PER_DAY
+                    val endYear = minOf(utcCal.get(Calendar.YEAR), startYear + 50)
+                    for (y in startYear..endYear) {
+                        val qRanges = listOf(
+                            "Jan-Mar" to (toEpochDay(y, Calendar.JANUARY, 1) to toEpochDay(y, Calendar.MARCH, 31)),
+                            "Apr-Jun" to (toEpochDay(y, Calendar.APRIL, 1) to toEpochDay(y, Calendar.JUNE, 30)),
+                            "Jul-Sep" to (toEpochDay(y, Calendar.JULY, 1) to toEpochDay(y, Calendar.SEPTEMBER, 30)),
+                            "Oct-Dec" to (toEpochDay(y, Calendar.OCTOBER, 1) to toEpochDay(y, Calendar.DECEMBER, 31))
+                        )
+                        for ((qKey, qRange) in qRanges) {
+                            val effectiveQEnd = minOf(qRange.second, referenceDay)
+                            if (effectiveQEnd < qRange.first) continue
+                            val share = getExpenseShareForRange(exp, qRange.first, effectiveQEnd)
+                            if (share > 0.0) {
+                                accumulateSubcategory(buckets, qKey, exp.subcategory, exp.category, share)
+                            }
+                        }
+                    }
+                }
+            } else {
+                accumulateSubcategory(buckets, "Oct-Dec", exp.subcategory, exp.category, exp.amount)
+            }
+        }
+
+        for (inv in investments) {
+            val date = parseExpenseDate(inv.startDate)
+            val month = if (date != null) {
+                val invDay = toEpochDay(date)
+                if (invDay > referenceDay) continue
+                utcCal.timeInMillis = invDay * MILLIS_PER_DAY
+                utcCal.get(Calendar.MONTH)
+            } else {
+                utcCal.timeInMillis = referenceDay * MILLIS_PER_DAY
+                utcCal.get(Calendar.MONTH)
+            }
+            val qKey = when (month) {
+                in 0..2 -> "Jan-Mar"
+                in 3..5 -> "Apr-Jun"
+                in 6..8 -> "Jul-Sep"
+                else -> "Oct-Dec"
+            }
+            accumulateSubcategory(buckets, qKey, inv.type.displayName, ExpenseCategory.INVESTMENTS, inv.amount)
+        }
+
+        return finalizeSubcategoryBuckets(quarters, buckets)
     }
 
     // Analytics: Category Breakdown grouped by subcategory across complete historical expenses

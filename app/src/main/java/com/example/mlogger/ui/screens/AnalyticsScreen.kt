@@ -43,6 +43,7 @@ import com.example.mlogger.data.AnalyticsTimeframe
 import com.example.mlogger.data.AppDataRepository
 import com.example.mlogger.data.CurrencyFormatter
 import com.example.mlogger.data.ExpenseCategory
+import com.example.mlogger.data.SubcategoryTooltipEntry
 import com.example.mlogger.ui.components.BottomNavBar
 import com.example.mlogger.ui.components.CardContainer
 import com.example.mlogger.ui.components.CategoryDot
@@ -213,9 +214,38 @@ fun AnalyticsScreen(
     val miscellaneousItems = remember(periodExpenses) {
         AppDataRepository.getSubcategorySpending(ExpenseCategory.MISCELLANEOUS, periodExpenses)
     }
-    val investmentItems = remember(periodInvestments, periodExpenses, upToDateInvestments, upToDateInvestmentExpenses) {
-        val items = AppDataRepository.getInvestmentBreakdown(periodInvestments, periodExpenses)
-        if (items.isNotEmpty()) items else AppDataRepository.getInvestmentBreakdown(upToDateInvestments, upToDateInvestmentExpenses)
+    val periodInvestmentBreakdown = remember(periodInvestments, periodExpenses) {
+        AppDataRepository.getInvestmentBreakdown(periodInvestments, periodExpenses)
+    }
+    val investmentItems = remember(periodInvestmentBreakdown, upToDateInvestments, upToDateInvestmentExpenses) {
+        if (periodInvestmentBreakdown.isNotEmpty()) periodInvestmentBreakdown
+        else AppDataRepository.getInvestmentBreakdown(upToDateInvestments, upToDateInvestmentExpenses)
+    }
+    val periodSpentSubcategories = remember(essentialsItems, desiresItems, miscellaneousItems) {
+        buildList {
+            essentialsItems.forEach { (name, amt) -> add(SubcategoryTooltipEntry(name, amt, ExpenseCategory.ESSENTIALS)) }
+            desiresItems.forEach { (name, amt) -> add(SubcategoryTooltipEntry(name, amt, ExpenseCategory.DESIRES)) }
+            miscellaneousItems.forEach { (name, amt) -> add(SubcategoryTooltipEntry(name, amt, ExpenseCategory.MISCELLANEOUS)) }
+        }.sortedByDescending { it.amount }
+    }
+    val monthlySubcategoryBreakdowns = remember(
+        essentialsItems,
+        desiresItems,
+        miscellaneousItems,
+        periodInvestmentBreakdown
+    ) {
+        mapOf(
+            ExpenseCategory.ESSENTIALS to essentialsItems,
+            ExpenseCategory.DESIRES to desiresItems,
+            ExpenseCategory.MISCELLANEOUS to miscellaneousItems,
+            ExpenseCategory.INVESTMENTS to periodInvestmentBreakdown
+        )
+    }
+    val weeklySubcategories = remember(expensesSnapshot, investmentsSnapshot, referenceDay) {
+        AppDataRepository.getWeeklySubcategoryBreakdown(referenceDay)
+    }
+    val yearlySubcategories = remember(expensesSnapshot, investmentsSnapshot, referenceDay) {
+        AppDataRepository.getYearlySubcategoryBreakdown(referenceDay)
     }
 
     val configuration = LocalConfiguration.current
@@ -260,6 +290,8 @@ fun AnalyticsScreen(
                 currencySymbol = AppDataRepository.currencySymbol,
                 title = overviewTitle,
                 subtitle = overviewSubtitle,
+                spentSubcategories = periodSpentSubcategories,
+                investedSubcategories = periodInvestmentBreakdown,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
 
@@ -454,7 +486,8 @@ fun AnalyticsScreen(
                         AnalyticsTimeframe.DAILY -> "${AppDataRepository.currencyCode} breakdown on $periodLabel"
                         AnalyticsTimeframe.MONTHLY -> "${AppDataRepository.currencyCode} breakdown in $periodLabel"
                         AnalyticsTimeframe.YEARLY -> "${AppDataRepository.currencyCode} breakdown for $periodLabel"
-                    }
+                    },
+                    subcategoryBreakdowns = monthlySubcategoryBreakdowns
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -505,7 +538,8 @@ fun AnalyticsScreen(
                     val maxQ = yearlyCombined.maxOfOrNull { it.amount + it.investments } ?: 100.0
                     YearlyQuarterlyChart(
                         quarters = yearlyCombined,
-                        maxQuarterAmount = maxOf(maxQ, 100.0)
+                        maxQuarterAmount = maxOf(maxQ, 100.0),
+                        subcategoryBreakdowns = yearlySubcategories
                     )
                 } else {
                     val maxDay = weeklyCombined.maxOfOrNull {
@@ -513,7 +547,8 @@ fun AnalyticsScreen(
                     } ?: 60.0
                     WeeklyBarChart(
                         days = weeklyCombined,
-                        maxAmount = maxOf(maxDay, 60.0)
+                        maxAmount = maxOf(maxDay, 60.0),
+                        subcategoryBreakdowns = weeklySubcategories
                     )
                 }
 

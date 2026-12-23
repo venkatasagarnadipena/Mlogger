@@ -683,7 +683,7 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = currentMonthLabel,
+                    text = "Last 7 days",
                     color = TextMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
@@ -802,16 +802,17 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
-        // Current Month Spending Transactions List (excludes previous & future months), filtered by selected category
+        // Rolling 7-day Spending Transactions List (today + previous 6 days), filtered by selected category
         val expensesSnapshot = AppDataRepository.expenses.toList()
-        val currentMonthExpenses = remember(expensesSnapshot, dateTick) {
-            AppDataRepository.getCurrentMonthExpenses()
+        val rollingWeekRefDay = remember(dateTick) { AppDataRepository.currentEpochDay() }
+        val rollingWeekExpenses = remember(expensesSnapshot, rollingWeekRefDay) {
+            AppDataRepository.getRollingWeekExpenses(rollingWeekRefDay)
         }
-        val activeExpenses = remember(currentMonthExpenses, selectedCategoryFilter) {
+        val activeExpenses = remember(rollingWeekExpenses, selectedCategoryFilter) {
             val filtered = if (selectedCategoryFilter == null) {
-                currentMonthExpenses
+                rollingWeekExpenses
             } else {
-                currentMonthExpenses.filter { it.category == selectedCategoryFilter }
+                rollingWeekExpenses.filter { it.category == selectedCategoryFilter }
             }
             filtered.take(50)
         }
@@ -848,10 +849,10 @@ fun HomeScreen(
 
                         val selectedCat = selectedCategoryFilter
                         Text(
-                            text = if (selectedCat != null && currentMonthExpenses.isNotEmpty()) {
-                                "No ${selectedCat.displayName} expenses in $currentMonthLabel"
+                            text = if (selectedCat != null && rollingWeekExpenses.isNotEmpty()) {
+                                "No ${selectedCat.displayName} expenses in the last 7 days"
                             } else {
-                                "No expenses in $currentMonthLabel"
+                                "No expenses in the last 7 days"
                             },
                             color = TextWhite,
                             fontSize = 14.sp,
@@ -862,7 +863,7 @@ fun HomeScreen(
 
                         Text(
                             text = if (AppDataRepository.expenses.isNotEmpty()) {
-                                "Only current month transactions appear here. View All Transactions for full history."
+                                "Only the last 7 days appear here. View All Transactions for full history."
                             } else {
                                 "Tap + below to log daily expenses or declare a budget to start tracking."
                             },
@@ -1334,7 +1335,7 @@ fun PlanCarouselCard(
     val dateTick = AppDataRepository.dateRefreshTick
     val referenceDay = remember(dateTick) { AppDataRepository.currentEpochDay() }
     val dailyBalance = AppDataRepository.getPlanDailyBalance(plan.id, referenceDay)
-    val dailyAllocated = AppDataRepository.getPlanDailyBudget(plan.id)
+    val dailyAllocated = AppDataRepository.getPlanDailyBudget(plan.id, referenceDay)
     val todaySpent = AppDataRepository.getPlanTodaySpending(plan.id, referenceDay)
     val isNegative = dailyBalance < 0
 

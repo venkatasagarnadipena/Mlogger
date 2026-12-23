@@ -173,3 +173,10 @@ data class QuarterSpending(
         investments = 0.0
     )
 }
+
+data class SubcategoryTooltipEntry(
+    val name: String,
+    val amount: Double,
+    val category: ExpenseCategory
+)
+

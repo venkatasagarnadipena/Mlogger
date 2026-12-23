@@ -1,5 +1,6 @@
 package com.example.mlogger.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,8 +19,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -56,7 +59,6 @@ import com.example.mlogger.ui.components.TimePickerInputField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.mlogger.ui.theme.AccentCyan
-import com.example.mlogger.ui.theme.AccentOrange
 import com.example.mlogger.ui.theme.AccentPink
 import com.example.mlogger.ui.theme.AccentPurple
 import com.example.mlogger.ui.theme.CardBackground
@@ -183,6 +185,9 @@ fun AddExpenseModal(
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
     var subcategoryDropdownExpanded by remember { mutableStateOf(false) }
     var paymentDropdownExpanded by remember { mutableStateOf(false) }
+    var isCustomSubcategoryMode by remember(editKey) { mutableStateOf(false) }
+    var customSubcategoryText by remember(editKey) { mutableStateOf("") }
+    var subcategoryError by remember(editKey) { mutableStateOf<String?>(null) }
 
     val availableExpenseCategories = listOf(
         ExpenseCategory.ESSENTIALS,
@@ -190,12 +195,7 @@ fun AddExpenseModal(
         ExpenseCategory.MISCELLANEOUS
     )
 
-    val subcategoriesForCategory = when (selectedCategory) {
-        ExpenseCategory.ESSENTIALS -> listOf("Groceries", "Rent", "Utilities", "Transportation", "Healthcare", "Others")
-        ExpenseCategory.DESIRES -> listOf("Dining Out", "Entertainment", "Hobbies", "Shopping", "Travel", "Others")
-        ExpenseCategory.MISCELLANEOUS -> listOf("Gifts & Donations", "Personal Care", "Maintenance", "Fees & Charges", "General", "Other", "Others")
-        ExpenseCategory.INVESTMENTS -> listOf("Stocks", "Bonds", "Crypto", "Funds", "Gold", "Savings Account", "Other")
-    }
+    val subcategoriesForCategory = AppDataRepository.getSubcategoriesForCategory(selectedCategory)
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -351,12 +351,16 @@ fun AddExpenseModal(
                             },
                             onClick = {
                                 selectedCategory = cat
-                                selectedSubcategory = when (cat) {
+                                val nextList = AppDataRepository.getSubcategoriesForCategory(cat)
+                                selectedSubcategory = nextList.firstOrNull() ?: when (cat) {
                                     ExpenseCategory.ESSENTIALS -> "Groceries"
                                     ExpenseCategory.DESIRES -> "Dining Out"
                                     ExpenseCategory.MISCELLANEOUS -> "General"
                                     ExpenseCategory.INVESTMENTS -> "Stocks"
                                 }
+                                isCustomSubcategoryMode = false
+                                customSubcategoryText = ""
+                                subcategoryError = null
                                 categoryDropdownExpanded = false
                             }
                         )
@@ -366,20 +370,79 @@ fun AddExpenseModal(
                 // Subcategory Picker
                 PremiumDropdownField(
                     label = "Subcategory",
-                    valueText = selectedSubcategory,
+                    valueText = if (isCustomSubcategoryMode) {
+                        customSubcategoryText.ifBlank { "Custom..." }
+                    } else {
+                        selectedSubcategory
+                    },
                     expanded = subcategoryDropdownExpanded,
                     onExpandedChange = { subcategoryDropdownExpanded = it },
                     modifier = Modifier.weight(1f)
                 ) {
                     subcategoriesForCategory.forEach { sub ->
-                        val isSelected = sub == selectedSubcategory
+                        val isSelected = !isCustomSubcategoryMode && sub.equals(selectedSubcategory, ignoreCase = true)
                         PremiumDropdownMenuItem(
                             text = sub,
                             selected = isSelected,
                             onClick = {
                                 selectedSubcategory = sub
+                                isCustomSubcategoryMode = false
+                                subcategoryError = null
                                 subcategoryDropdownExpanded = false
                             }
+                        )
+                    }
+                    HorizontalDivider(
+                        color = DividerColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                    PremiumDropdownMenuItem(
+                        text = "Custom subcategory",
+                        selected = isCustomSubcategoryMode,
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                tint = AccentCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            isCustomSubcategoryMode = true
+                            val isExistingCustom = selectedSubcategory.isNotBlank() &&
+                                AppDataRepository.defaultSubcategories[selectedCategory]
+                                    .orEmpty()
+                                    .none { it.equals(selectedSubcategory, ignoreCase = true) } &&
+                                !selectedSubcategory.equals("Others", ignoreCase = true) &&
+                                !selectedSubcategory.equals("Other", ignoreCase = true)
+                            if (customSubcategoryText.isBlank() && isExistingCustom) {
+                                customSubcategoryText = selectedSubcategory
+                            }
+                            subcategoryError = null
+                            subcategoryDropdownExpanded = false
+                        }
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = isCustomSubcategoryMode) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    StyledInputField(
+                        value = customSubcategoryText,
+                        onValueChange = { input ->
+                            customSubcategoryText = input.take(40)
+                            subcategoryError = null
+                        },
+                        label = "Custom subcategory name",
+                        placeholder = "e.g. Coffee, Gym, Pet Care"
+                    )
+                    if (subcategoryError != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = subcategoryError!!,
+                            color = DeleteRed,
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -626,7 +689,29 @@ fun AddExpenseModal(
                             .replace(",", "")
                             .trim()
                         val parsed = cleanAmount.toDoubleOrNull()
-                        if (parsed != null && parsed > 0.0) {
+                        val resolvedSubcategory = if (isCustomSubcategoryMode) {
+                            customSubcategoryText.trim()
+                        } else {
+                            selectedSubcategory.trim()
+                        }
+                        if (isCustomSubcategoryMode && resolvedSubcategory.isEmpty()) {
+                            subcategoryError = "Please enter a subcategory name"
+                            return@PrimaryActionButton
+                        }
+                        if (parsed != null && parsed > 0.0 && resolvedSubcategory.isNotEmpty()) {
+                            val isLegacyOthers = !isCustomSubcategoryMode && (
+                                resolvedSubcategory.equals("Others", ignoreCase = true) ||
+                                    resolvedSubcategory.equals("Other", ignoreCase = true)
+                                )
+                            val savedSubcategory = if (isCustomSubcategoryMode ||
+                                (!isLegacyOthers && AppDataRepository.defaultSubcategories[selectedCategory]
+                                    .orEmpty()
+                                    .none { it.equals(resolvedSubcategory, ignoreCase = true) })
+                            ) {
+                                AppDataRepository.addCustomSubcategory(selectedCategory, resolvedSubcategory)
+                            } else {
+                                resolvedSubcategory
+                            }
                             val finalDate = selectedDate.ifBlank { todayStr }
                             val (saveDays, saveValidUntil) = if (selectedBillingCycle == BillingCycle.ONE_TIME) {
                                 1 to ""
@@ -648,7 +733,7 @@ fun AddExpenseModal(
                                 val updated = extractedTransactionToEdit.copy(
                                     amount = parsed,
                                     category = selectedCategory,
-                                    subcategory = selectedSubcategory,
+                                    subcategory = savedSubcategory,
                                     date = finalDate,
                                     merchant = "",
                                     note = noteText.trim(),
@@ -665,7 +750,7 @@ fun AddExpenseModal(
                                 AppDataRepository.updateExpense(
                                     id = expenseToEdit.id,
                                     category = selectedCategory,
-                                    subcategory = selectedSubcategory,
+                                    subcategory = savedSubcategory,
                                     amount = parsed,
                                     date = finalDate,
                                     merchant = "",
@@ -679,7 +764,7 @@ fun AddExpenseModal(
                             } else {
                                 AppDataRepository.addExpense(
                                     category = selectedCategory,
-                                    subcategory = selectedSubcategory,
+                                    subcategory = savedSubcategory,
                                     amount = parsed,
                                     date = finalDate,
                                     merchant = "",

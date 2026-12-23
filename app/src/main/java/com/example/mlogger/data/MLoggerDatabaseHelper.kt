@@ -30,6 +30,7 @@ class MLoggerDatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val SETTING_USER_NAME = "user_name"
         const val SETTING_CURRENCY_CODE = "currency_code"
         const val SETTING_MONTHLY_BUDGET = "monthly_budget"
+        const val SETTING_CUSTOM_SUBCATEGORIES = "custom_subcategories"
         const val SETTING_MIGRATED_PREFS = "migrated_from_prefs"
         const val SETTING_INITIALIZED = "initialized"
     }
