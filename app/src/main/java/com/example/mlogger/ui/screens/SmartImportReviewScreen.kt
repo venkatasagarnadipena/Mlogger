@@ -707,7 +707,7 @@ fun SmartImportReviewScreen(
                         .widthIn(max = 840.dp)
                         .shadow(8.dp, RoundedCornerShape(20.dp)),
                     cornerRadius = 20.dp,
-                    backgroundColor = Color.Transparent,
+                    backgroundColor = CardBackgroundElevated,
                     borderColor = CardBorder,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 ) {
@@ -733,16 +733,16 @@ fun SmartImportReviewScreen(
                             shape = RoundedCornerShape(12.dp),
                             elevation = null,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.Transparent,
+                                containerColor = DeleteRed.copy(alpha = 0.14f),
                                 contentColor = DeleteRed,
-                                disabledContainerColor = Color.Transparent,
+                                disabledContainerColor = CardBackgroundHighlight.copy(alpha = 0.5f),
                                 disabledContentColor = TextDisabled
                             )
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
                                 contentDescription = null,
-                                tint = if (selectedCount > 0) TextSecondary else TextDisabled,
+                                tint = if (selectedCount > 0) DeleteRed else TextDisabled,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -809,12 +809,14 @@ fun SmartImportReviewScreen(
                 extractedTransactionToEdit = editingTransaction,
                 onDismissRequest = { editingTransaction = null },
                 onSaveExtracted = { updated ->
-                    AppDataRepository.updatePendingExtractedTransaction(updated)
-                    if (!selectedItemIds.contains(updated.id)) {
-                        selectedItemIds.add(updated.id)
-                    }
+                    AppDataRepository.approveAndSaveExtractedTransactions(listOf(updated))
+                    com.example.mlogger.services.TransactionNotificationHelper.cancelNotification(context, updated.id)
+                    selectedItemIds.remove(updated.id)
                     editingTransaction = null
-                    Toast.makeText(context, "Transaction updated!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Transaction saved to your records!", Toast.LENGTH_SHORT).show()
+                    if (AppDataRepository.pendingExtractedTransactions.isEmpty()) {
+                        onNavigateBack()
+                    }
                 },
                 onDeleteExtracted = { id ->
                     AppDataRepository.removePendingExtractedTransaction(id)
